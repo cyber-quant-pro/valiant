@@ -7,6 +7,7 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
 import java.time.LocalDateTime;
 
@@ -16,6 +17,7 @@ import static com.cyberquant.valiant.Constants.*;
 @AllArgsConstructor
 @NoArgsConstructor
 @Builder
+@Slf4j
 public class Order {
 
     private String localOrderId;
@@ -54,23 +56,30 @@ public class Order {
 
 
     public Order(JSONObject data){
-        localOrderId = data.getString("orderLocalID");
-        symbol = data.getString("instrumentID");
-        exchange = Exchange.valueOf(data.getString("exchangeID"));
-        orderId = data.getString("orderSysID");
+
+        try{
+            localOrderId = data.getString("orderLocalID");
+            symbol = data.getString("instrumentID");
+            exchange = Exchange.valueOf(data.getString("exchangeID"));
+            orderId = data.getString("orderSysID");
 //        orderType = OrderType.valueOf(data.getString("orderType"));
-        direction = DIRECTION_TYPE_MAP.get(data.getString("direction"));
-        offset = OFFSET_TYPE_MAP.get(data.getString("combOffsetFlag"));
-        price = data.getDouble("limitPrice");
-        volume = data.getLong("volumeTotalOriginal");
+            direction = DIRECTION_TYPE_MAP.get(data.getString("direction"));
+            offset = OFFSET_TYPE_MAP.get(data.getString("combOffsetFlag"));
+            price = data.getDouble("limitPrice");
+            volume = data.getLong("volumeTotalOriginal");
 
-        status = STATUS_TYPE_MAP.get(data.getString("orderStatus"));
-        statusMsg = data.getString("statusMsg");
-        traded = data.getLong("volumeTraded");
+            status = STATUS_TYPE_MAP.get(data.getString("orderStatus"));
+            statusMsg = data.getString("statusMsg");
+            traded = data.getLong("volumeTraded");
 
-        String gtdDate = data.getString("GTDDate");
-        time = TimeUtils.parseDateTime(gtdDate + " " + data.getString("insertTime"));
-        updateTime = TimeUtils.parseDateTime(gtdDate + " " + data.getString("updateTime"));
+            String gtdDate = data.getString("GTDDate");
+            time = TimeUtils.parseDateTime(gtdDate + " " + data.getString("insertTime"));
+            updateTime = TimeUtils.parseDateTime(gtdDate + " " + data.getString("updateTime"));
+        }catch (Exception e){
+            log.error("order error", e);
+            log.error("order parse error,data:{},error:{}",data,e.getMessage());
+        }
+
 
 
     }

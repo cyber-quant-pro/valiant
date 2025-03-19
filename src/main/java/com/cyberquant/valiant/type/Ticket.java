@@ -1,18 +1,30 @@
 package com.cyberquant.valiant.type;
 
 
-import lombok.Data;
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
+import lombok.*;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 import lombok.Data;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
+import org.rationalityfrontline.jctp.CThostFtdcDepthMarketDataField;
 
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 
 /**
  * 表示实时市场数据的 Tick 数据类，基于 CTP 接口的深度行情数据。
  */
+@AllArgsConstructor
+@NoArgsConstructor
+@Builder
 @Data
+@Slf4j
 public class Ticket {
 
     private String tradingDay;
@@ -26,17 +38,11 @@ public class Ticket {
     /** 交易所代码 */
     private Exchange exchange;
 
-    /** 中文名（如 "螺纹钢主力"），默认为空字符串 */
-    private String name = "";
-
     /** 成交量（当日累计成交量），默认为 0 */
     private long volume = 0;
 
     /** 最新价（当前成交价），默认为 0 */
     private double lastPrice = 0;
-
-    /** 最新成交量（本次成交量），默认为 0 */
-    private double lastVolume = 0;
 
     /** 涨停价，默认为 0 */
     private double limitUp = 0;
@@ -134,9 +140,91 @@ public class Ticket {
     /** 卖五量，默认为 0 */
     private double askVolume5 = 0;
 
-    public Ticket(){
 
-    }
+    public Ticket(JSONObject data)
+        {
+            try{
+
+
+                tradingDay = data.getString("tradingDay");
+                symbol = data.getString("instrumentID");
+
+                String exchangeId = data.getString("exchangeID");
+                if(StringUtils.isNotBlank(exchangeId)){
+                    exchange = Exchange.valueOf(exchangeId);
+                }
+
+
+                LocalDateTime time = null;
+
+                // 针对大商所 (DCE) 进行特殊处理
+                if (exchange == Exchange.DCE) {
+                    String timestamp = LocalDate.now() + " " + data.getString("updateTime") + "." + data.getInteger("updateMillisec") / 100;
+                    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.S");
+                    time = LocalDateTime.parse(timestamp, formatter);
+                } else {
+                    // 正常情况下的 Tick 处理
+                    String timestamp = data.getString("actionDay") + " " + data.getString("updateTime") + "." + data.getInteger("updateMillisec") / 100;
+                    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyyMMdd HH:mm:ss.S");
+                    try {
+                        time = LocalDateTime.parse(timestamp, formatter);
+                    } catch (DateTimeParseException e) {
+                        // 异常处理：使用当天日期拼接时间戳
+                        timestamp = LocalDate.now() + " " + timestamp;
+                        DateTimeFormatter fallbackFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd yyyyMMdd HH:mm:ss.S");
+                        time = LocalDateTime.parse(timestamp, fallbackFormatter);
+                    }
+                }
+
+                this.time =time;
+
+                lastPrice = data.getDouble("lastPrice");
+                volume = data.getLong("volume");
+                turnover = data.getDouble("turnover");
+                openInterest = data.getDouble("openInterest").intValue();
+                openPrice = data.getDouble("openPrice");
+                highPrice = data.getDouble("highestPrice");
+                lowPrice = data.getDouble("lowestPrice");
+//            ticket.setClosePrice(field.getClosePrice());
+                settlementPrice = data.getDouble("settlementPrice");
+//            ticket.setCurrDelta(field.getCurrDelta());
+                averagePrice = data.getDouble("averagePrice");
+                bidPrice1 = data.getDouble("bidPrice1");
+                bidPrice2 = data.getDouble("bidPrice2");
+                bidPrice3 = data.getDouble("bidPrice3");
+                bidPrice4 = data.getDouble("bidPrice4");
+                bidPrice5 = data.getDouble("bidPrice5");
+                bidVolume1 = data.getDouble("bidVolume1");
+                bidVolume2 = data.getDouble("bidVolume2");
+                bidVolume3 = data.getDouble("bidVolume3");
+                bidVolume4 = data.getDouble("bidVolume4");
+                bidVolume5 = data.getDouble("bidVolume5");
+                askPrice1 = data.getDouble("askPrice1");
+                askPrice2 = data.getDouble("askPrice2");
+                askPrice3 = data.getDouble("askPrice3");
+                askPrice4 = data.getDouble("askPrice4");
+                askPrice5 = data.getDouble("askPrice5");
+                askVolume1 = data.getDouble("askVolume1");
+                askVolume2 = data.getDouble("askVolume2");
+                askVolume3 = data.getDouble("askVolume3");
+                askVolume4 = data.getDouble("askVolume4");
+                askVolume5 = data.getDouble("askVolume5");
+                preSettlementPrice = data.getDouble("preSettlementPrice");
+                preClose = data.getDouble("preClosePrice");
+                preOpenInterest = data.getDouble("preOpenInterest").intValue();
+                limitUp = data.getDouble("upperLimitPrice");
+                limitDown = data.getDouble("lowerLimitPrice");
+//            ticket.setPreDelta(field.getPreDelta());
+//            ticket.setBandingUpperPrice(field.getBandingUpperPrice());
+//            ticket.setBandingLowerPrice(field.getBandingLowerPrice());
+//            ticket.setReserve1(field.getReserve1());
+//            ticket.setReserve2(field.getReserve2());
+            } catch (Exception e) {
+                log.error("parse ticket error", e);
+                log.error("parse ticket error,data:{},error:{}", data, e.getMessage());
+            }
+        }
+
 
     // 构造函数（仅包含必填字段，其他使用默认值）
     public Ticket(LocalDateTime time, String symbol, Exchange exchange) {
@@ -146,8 +234,8 @@ public class Ticket {
     }
 
     // 全字段构造函数（可选）
-    public Ticket(LocalDateTime time, String symbol, Exchange exchange, String name,
-                    long volume, double lastPrice, double lastVolume, double limitUp, double limitDown,
+    public Ticket(LocalDateTime time, String symbol, Exchange exchange,
+                    long volume, double lastPrice, double limitUp, double limitDown,
                     int openInterest, double averagePrice, double settlementPrice, double preSettlementPrice,
                     int preOpenInterest, double openPrice, double highPrice, double lowPrice, double preClose,
                     double turnover, double bidPrice1, double bidPrice2, double bidPrice3, double bidPrice4, double bidPrice5,
@@ -157,10 +245,8 @@ public class Ticket {
         this.time = time;
         this.symbol = symbol;
         this.exchange = exchange;
-        this.name = name;
         this.volume = volume;
         this.lastPrice = lastPrice;
-        this.lastVolume = lastVolume;
         this.limitUp = limitUp;
         this.limitDown = limitDown;
         this.openInterest = openInterest;
@@ -195,17 +281,4 @@ public class Ticket {
         this.askVolume5 = askVolume5;
     }
 
-    // toString 方法（便于调试）
-    @Override
-    public String toString() {
-        return "TickData{" +
-                "time=" + time +
-                ", symbol='" + symbol + '\'' +
-                ", exchange=" + exchange +
-                ", lastPrice=" + lastPrice +
-                ", volume=" + volume +
-                ", bidPrice1=" + bidPrice1 +
-                ", askPrice1=" + askPrice1 +
-                '}';
-    }
 }

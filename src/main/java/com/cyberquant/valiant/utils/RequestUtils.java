@@ -28,7 +28,7 @@ public class RequestUtils {
 
     @SneakyThrows
     public static void justDo(CompletableFuture<?> future){
-        future.get(30, TimeUnit.SECONDS);
+        future.get(5, TimeUnit.SECONDS);
     }
 
 

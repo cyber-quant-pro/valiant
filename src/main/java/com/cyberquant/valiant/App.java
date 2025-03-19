@@ -76,8 +76,11 @@ public class App implements LifeCycle{
         String pattern = Optional.ofNullable(config.getString("pattern")).orElse("real");
         if (StringUtils.equals(pattern, "real")) {
             initCtp();
-            this.strategyList.forEach(Strategy::init);
+            log.info("ctp init success");
+            initStrategy();
+            log.info("strategy init success");
             initWebServer();
+            log.info("web server init success");
         } else if (StringUtils.equals(pattern, "looper")) {
             // todo
         }
@@ -96,7 +99,7 @@ public class App implements LifeCycle{
         System.out.println(Ansi.ansi().fg(Ansi.Color.GREEN).a(banner).reset());
     }
 
-    public void initCtp() {
+    private void initCtp() {
         try {
             JSONObject connectInfo = config.getJSONObject("connectInfo");
             if (connectInfo == null) {
@@ -124,7 +127,11 @@ public class App implements LifeCycle{
         }
     }
 
-    public void initWebServer() {
+    private void initStrategy(){
+        this.strategyList.forEach(Strategy::init);
+    }
+
+    private void initWebServer() {
         this.webServer = new WebServer(this);
         webServer.init();
     }

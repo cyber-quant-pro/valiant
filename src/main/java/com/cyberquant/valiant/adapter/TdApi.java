@@ -23,7 +23,7 @@ import static java.time.LocalDateTime.parse;
 @Slf4j
 public class TdApi implements LifeCycle {
 
-    private static final int REGISTER_FRONT_REQ_ID = -1;
+    private static final int REGISTER_FRONT_REQ_ID = -1000;
 
     private final App app;
 
@@ -59,18 +59,21 @@ public class TdApi implements LifeCycle {
         Optional<String> tdLibPath = Optional.ofNullable(app.config().getJSONObject("connectInfo")).map(c -> c.getString("tdLibPath"));
         tdLibPath.ifPresent(System::load);
 
-        api = CThostFtdcTraderApi.CreateFtdcTraderApi();
-        spi = new CtpTraderCallback();
-        api.RegisterSpi(spi);
-        api.SubscribePrivateTopic(THOST_TE_RESUME_TYPE.THOST_TERT_QUICK);
-        api.SubscribePublicTopic(THOST_TE_RESUME_TYPE.THOST_TERT_QUICK);
+        Optional<String> dcLibPath = Optional.ofNullable(app.config().getJSONObject("connectInfo")).map(c -> c.getString("dcLibPath"));
+        dcLibPath.ifPresent(System::load);
 
+        api = CThostFtdcTraderApi.CreateFtdcTraderApi();
 
         log.info("td address:{}", connectInfo.getString("tdAddress"));
         log.info("td api version:{}", CThostFtdcTraderApi.GetApiVersion());
         log.info("trading day:{}", api.GetTradingDay());
 
         CompletableFuture<Void> f = registerFront();
+        spi = new CtpTraderCallback(api);
+        api.RegisterSpi(spi);
+        api.SubscribePrivateTopic(THOST_TE_RESUME_TYPE.THOST_TERT_QUICK);
+        api.SubscribePublicTopic(THOST_TE_RESUME_TYPE.THOST_TERT_QUICK);
+
         api.Init();
         f.join();
 
@@ -115,25 +118,28 @@ public class TdApi implements LifeCycle {
 
     public CompletableFuture<Void> authenticate() {
         CThostFtdcReqAuthenticateField req = new CThostFtdcReqAuthenticateField();
-        req.setUserID(connectInfo.getString("userid"));
+        req.setUserID(connectInfo.getString("userId"));
         req.setBrokerID(connectInfo.getString("brokerId"));
-        req.setAuthCode(connectInfo.getString("auth_code"));
-        req.setAppID(connectInfo.getString("appid"));
-        req.setUserProductInfo(connectInfo.getString("product_info"));
+        req.setAuthCode(connectInfo.getString("authCode"));
+        req.setAppID(connectInfo.getString("appId"));
+        System.out.println(connectInfo.getString("appId"));
+        req.setUserProductInfo(connectInfo.getString("productInfo"));
+        log.debug("authenticate req:{}", JSON.toJSONString(req));
         return run(requestId -> api.ReqAuthenticate(req, requestId), RequestUtils.nextId());
     }
 
     public CompletableFuture<Void> userLogin() {
         CThostFtdcReqUserLoginField req = new CThostFtdcReqUserLoginField();
-        req.setUserID(connectInfo.getString("userid"));
+        req.setUserID(connectInfo.getString("userId"));
         req.setBrokerID(connectInfo.getString("brokerId"));
         req.setPassword(connectInfo.getString("password"));
+        log.debug("userLogin req:{}", JSON.toJSONString(req));
         return run(requestId -> api.ReqUserLogin(req, requestId), RequestUtils.nextId());
     }
 
     public CompletableFuture<Void> userLogout() {
         CThostFtdcUserLogoutField req = new CThostFtdcUserLogoutField();
-        req.setUserID(connectInfo.getString("userid"));
+        req.setUserID(connectInfo.getString("userId"));
         req.setBrokerID(connectInfo.getString("brokerId"));
         return run(requestId -> api.ReqUserLogout(req, requestId), RequestUtils.nextId());
     }
@@ -331,14 +337,32 @@ public class TdApi implements LifeCycle {
 
     private static class CtpTraderCallback extends CThostFtdcTraderSpi {
 
+        private CThostFtdcTraderApi api;
+
+        public CtpTraderCallback(CThostFtdcTraderApi api) {
+            this.api = api;
+        }
+
+        @Override
+        public void OnHeartBeatWarning(int nTimeLapse) {
+            log.debug("OnHeartBeatWarning");
+        }
+
+        @Override
+        public void OnFrontConnected() {
+            log.debug("OnFrontConnected");
+            handleResponse("", null, REGISTER_FRONT_REQ_ID, true);
+        }
 
         @Override
         public void OnRspAuthenticate(CThostFtdcRspAuthenticateField pRspAuthenticateField, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
+            log.debug("OnRspAuthenticate pRspAuthenticateField:{},pRspInfo:{},nRequestID:{}", JSON.toJSONString(pRspAuthenticateField), JSON.toJSONString(pRspInfo), nRequestID);
             handleResponse(pRspAuthenticateField, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspUserLogin(CThostFtdcRspUserLoginField pRspUserLogin, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
+            log.debug("OnRspUserLogin pRspUserLogin:{},pRspInfo:{},nRequestID:{}", JSON.toJSONString(pRspUserLogin), JSON.toJSONString(pRspInfo), nRequestID);
             handleResponse(pRspUserLogin, pRspInfo, nRequestID, bIsLast);
         }
 
@@ -439,13 +463,8 @@ public class TdApi implements LifeCycle {
         }
 
         @Override
-        public void OnFrontConnected() {
-            handleResponse("", null, REGISTER_FRONT_REQ_ID, true);
-        }
-
-        @Override
         public void OnFrontDisconnected(int nReason) {
-            log.info("前置机连接已断开，原因是:{}", nReason);
+            log.debug("OnFrontDisconnected: " + nReason);
         }
 
         @Override

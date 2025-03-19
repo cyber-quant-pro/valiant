@@ -34,14 +34,14 @@ public class Dispatcher implements LifeCycle {
     public Dispatcher(List<Strategy> strategyList) {
         this.strategyList = strategyList;
 
-        LocalDateTime nextMinute = LocalDateTime.now().plusMinutes(1).withSecond(0).withNano(0);
+        LocalDateTime nextMinute = LocalDateTime.now().plusMinutes(1).withSecond(1).withNano(0);
         timer.scheduleAtFixedRate(mBarTask(), TimeUtils.of(nextMinute), 1000 * 60);
 
-        LocalDateTime nextHour = LocalDateTime.now().plusHours(1).withMinute(0).withSecond(0).withNano(0);
+        LocalDateTime nextHour = LocalDateTime.now().plusHours(1).withMinute(0).withSecond(5).withNano(0);
         timer.scheduleAtFixedRate(hBarTask(), TimeUtils.of(nextHour), 1000 * 60 * 60);
 
-        //当日下午3点+5秒缓冲(等待分钟线全部生成完成)，
-        LocalDateTime todayAt3PM = LocalDateTime.now().withHour(15).withMinute(0).withSecond(5).withNano(0);
+        //当日下午3点+10秒缓冲(等待分钟线全部生成完成)，
+        LocalDateTime todayAt3PM = LocalDateTime.now().withHour(15).withMinute(0).withSecond(10).withNano(0);
         timer.scheduleAtFixedRate(dBarTask(), TimeUtils.of(todayAt3PM), 1000 * 60 * 60 * 24);
 
     }
@@ -85,13 +85,13 @@ public class Dispatcher implements LifeCycle {
                     bar.setOpenInterest(openInterest);
                     long volume = last.getVolume() - first.getVolume();
                     bar.setVolume(volume);
-                    double high = first.getHighPrice();
-                    double low = first.getLowPrice();
+                    double high = first.getLastPrice();
+                    double low = first.getLastPrice();
                     for (Ticket ticket : tickets) {
-                        if (ticket.getHighPrice() > high) {
+                        if (ticket.getLastPrice() > high) {
                             high = ticket.getLastPrice();
                         }
-                        if (ticket.getLowPrice() < low) {
+                        if (ticket.getLastPrice() < low) {
                             low = ticket.getLastPrice();
                         }
                     }

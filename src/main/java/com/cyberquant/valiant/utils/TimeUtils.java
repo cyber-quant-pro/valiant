@@ -1,5 +1,6 @@
 package com.cyberquant.valiant.utils;
 
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 
 import java.time.LocalDate;
@@ -9,6 +10,7 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Date;
 
+@Slf4j
 public class TimeUtils {
 
 
@@ -32,10 +34,28 @@ public class TimeUtils {
         return LocalDate.parse(yyyyMMdd, DateTimeFormatter.BASIC_ISO_DATE).atStartOfDay();
     }
 
+    public static LocalDateTime parseDateEvenNull(String yyyyMMdd) {
+        try {
+            return parseDate(yyyyMMdd);
+        } catch (Exception e) {
+            log.error("parseDateEvenNull error,param:{},error:{}", yyyyMMdd, e.getMessage());
+            return null;
+        }
+    }
+
     //示例：20250316 12:33:55
     public static LocalDateTime parseDateTime(String dateTimeStr) {
         DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyyMMdd HH:mm:ss");
-
         return LocalDateTime.parse(dateTimeStr, formatter);
+    }
+
+
+    public static LocalDateTime parseDateTimeEvenNull(String dateTimeStr) {
+        try{
+            return parseDateTime(dateTimeStr);
+        }catch(Exception e){
+            log.error("parseDateTimeEvenNull error,param:{},error:{}", dateTimeStr, e.getMessage());
+            return null;
+        }
     }
 }

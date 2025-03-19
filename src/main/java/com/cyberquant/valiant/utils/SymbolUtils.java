@@ -18,8 +18,31 @@ public class SymbolUtils {
         return localSymbol.split("\\.")[0];
     }
 
+    public static String product(String symbol){
+        if(symbol==null){
+            return null;
+        }
+        StringBuilder product = new StringBuilder();
+        for(char c:symbol.toCharArray()){
+            if(c>='0'&&c<='9'){
+                return product.toString();
+            }
+            product.append(c);
+        }
+        return product.toString();
+    }
+
+    public static String month(String symbol){
+        if(symbol==null){
+            return null;
+        }
+        return symbol.substring(symbol.length()-2);
+    }
+
     public static void main(String[] args) {
-        System.out.println(exchange("rb2505.CCFX"));
-        System.out.println(symbol("rb2505.CCFX"));
+        System.out.println(product("rb2505"));
+        System.out.println(month("rb2505"));
+        System.out.println(product("PF512"));
+        System.out.println(month("PF512"));
     }
 }
