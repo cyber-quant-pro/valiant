@@ -51,11 +51,13 @@ public class Dispatcher implements LifeCycle {
 
         strategyList.forEach(strategy -> strategy.onTicket(ticket));
 
-        if (ticketMap.containsKey(ticket.getSymbol())) {
-            ticketMap.get(ticket.getSymbol()).add(ticket);
-        } else {
-            List<Ticket> tickets = Lists.newArrayList(ticket);
-            ticketMap.put(ticket.getSymbol(), tickets);
+        synchronized (ticketMap) {
+            if (ticketMap.containsKey(ticket.getSymbol())) {
+                ticketMap.get(ticket.getSymbol()).add(ticket);
+            } else {
+                List<Ticket> tickets = Lists.newArrayList(ticket);
+                ticketMap.put(ticket.getSymbol(), tickets);
+            }
         }
     }
 
@@ -63,50 +65,53 @@ public class Dispatcher implements LifeCycle {
         return new TimerTask() {
             @Override
             public void run() {
-                ticketMap.forEach((k, v) -> {
-                    if (CollectionUtils.isEmpty(v)) {
-                        return;
-                    }
-
-                    List<Ticket> tickets = Lists.newArrayList(v);
-                    v.clear();
-
-                    Bar bar = new Bar();
-                    bar.setTime(LocalDateTime.now());
-                    bar.setInterval(Interval.MINUTE);
-                    Ticket first = tickets.get(0);
-                    Ticket last = tickets.get(tickets.size() - 1);
-                    bar.setSymbol(first.getSymbol());
-                    bar.setExchange(first.getExchange());
-                    bar.setOpen(first.getLastPrice());
-                    bar.setClose(last.getLastPrice());
-
-                    long openInterest = tickets.get(tickets.size() - 1).getOpenInterest();
-                    bar.setOpenInterest(openInterest);
-                    long volume = last.getVolume() - first.getVolume();
-                    bar.setVolume(volume);
-                    double high = first.getLastPrice();
-                    double low = first.getLastPrice();
-                    for (Ticket ticket : tickets) {
-                        if (ticket.getLastPrice() > high) {
-                            high = ticket.getLastPrice();
+                synchronized (ticketMap){
+                    ticketMap.forEach((k, v) -> {
+                        if (CollectionUtils.isEmpty(v)) {
+                            return;
                         }
-                        if (ticket.getLastPrice() < low) {
-                            low = ticket.getLastPrice();
+
+                        List<Ticket> tickets = Lists.newArrayList(v);
+                        v.clear();
+
+                        Bar bar = new Bar();
+                        bar.setTime(LocalDateTime.now());
+                        bar.setInterval(Interval.MINUTE);
+                        Ticket first = tickets.get(0);
+                        Ticket last = tickets.get(tickets.size() - 1);
+                        bar.setSymbol(first.getSymbol());
+                        bar.setExchange(first.getExchange());
+                        bar.setOpen(first.getLastPrice());
+                        bar.setClose(last.getLastPrice());
+
+                        long openInterest = tickets.get(tickets.size() - 1).getOpenInterest();
+                        bar.setOpenInterest(openInterest);
+                        long volume = last.getVolume() - first.getVolume();
+                        bar.setVolume(volume);
+                        double high = first.getLastPrice();
+                        double low = first.getLastPrice();
+                        for (Ticket ticket : tickets) {
+                            if (ticket.getLastPrice() > high) {
+                                high = ticket.getLastPrice();
+                            }
+                            if (ticket.getLastPrice() < low) {
+                                low = ticket.getLastPrice();
+                            }
                         }
-                    }
-                    bar.setHigh(high);
-                    bar.setLow(low);
+                        bar.setHigh(high);
+                        bar.setLow(low);
 
-                    if (mBarMap.containsKey(k)) {
-                        mBarMap.get(k).add(bar);
-                    } else {
-                        mBarMap.put(k, Lists.newArrayList(bar));
-                    }
+                        if (mBarMap.containsKey(k)) {
+                            mBarMap.get(k).add(bar);
+                        } else {
+                            mBarMap.put(k, Lists.newArrayList(bar));
+                        }
 
-                    strategyList.forEach(strategy -> strategy.onBar(bar));
+                        strategyList.forEach(strategy -> strategy.onBar(bar));
 
-                });
+                    });
+                }
+
             }
         };
     }

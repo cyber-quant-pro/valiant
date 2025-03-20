@@ -3,6 +3,7 @@ package com.cyberquant.valiant.type;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
+import com.cyberquant.valiant.utils.SymbolUtils;
 import lombok.*;
 
 import java.time.LocalDate;
@@ -152,6 +153,8 @@ public class Ticket {
                 String exchangeId = data.getString("exchangeID");
                 if(StringUtils.isNotBlank(exchangeId)){
                     exchange = Exchange.valueOf(exchangeId);
+                }else{
+                    exchange = Exchange.valueOf(SymbolUtils.exchangeOf(symbol));
                 }
 
 

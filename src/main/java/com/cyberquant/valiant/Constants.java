@@ -2,7 +2,7 @@ package com.cyberquant.valiant;
 
 import com.cyberquant.valiant.type.*;
 
-import java.util.Currency;
+
 import java.util.HashMap;
 import java.util.Map;
 

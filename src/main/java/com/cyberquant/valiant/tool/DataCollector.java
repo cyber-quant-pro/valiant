@@ -2,56 +2,59 @@ package com.cyberquant.valiant.tool;
 
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.Strategy;
-import com.cyberquant.valiant.type.Bar;
-import com.cyberquant.valiant.type.Interval;
+import com.cyberquant.valiant.type.*;
 import com.cyberquant.valiant.utils.FileUtils;
 import lombok.extern.slf4j.Slf4j;
 
-import java.io.*;
+import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.List;
 import java.util.Optional;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
 import static com.cyberquant.valiant.utils.SymbolUtils.product;
 
 @Slf4j
-public class Recorder implements Strategy {
+public class DataCollector implements Strategy {
 
-    private final String defaultPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + "data" + File.separator + "latest";
-    private String recorderPath;
-    private static final int MAX_BARS = 30; // 最大保存 30 个 Bar
+    private final String defaultPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + "data" + File.separator + "day";
 
+    private String dayDataPath;
 
     @Override
     public void init() {
-        recorderPath = checkDir();
+        dayDataPath = checkDir();
     }
 
     @Override
     public void onBar(Bar bar) {
-        if (bar.getInterval() == Interval.DAY) {
-            String exchangeCode = bar.getExchange().name(); // 获取交易所名称
-            String symbol = bar.getSymbol(); // 获取合约代码
 
-            // 从文件中读取现有数据，更新并写回
-            Path path = Paths.get(recorderPath, exchangeCode, product(symbol), localSymbol(symbol, exchangeCode) + ".csv");
-            List<Bar> bars = FileUtils.load(path.toString());
-            bars.add(bar);
-            if (bars.size() > MAX_BARS) {
-                bars.remove(0);
-            }
-            FileUtils.overwrite(path.toString(), bars);
-
+        if(bar.getInterval()!=Interval.DAY){
+            return;
         }
+
+        String symbol = bar.getSymbol(); // 获取合约代码
+        String exchangeCode = bar.getExchange().name(); // 获取交易所名称
+
+        // 从文件中读取现有数据，更新并写回
+        Path path = Paths.get(dayDataPath, exchangeCode, product(symbol), localSymbol(symbol, exchangeCode) + ".csv");
+        FileUtils.append(path.toString(),bar);
+    }
+
+    @Override
+    public void onContract(Contract contract) {
+        if(contract.getProduct()==Product.FUTURES){
+            App.instance().action().subscribe(contract.getSymbol());
+        }
+
     }
 
     private String checkDir() {
         String path = Optional.ofNullable(App.instance())
                 .map(App::config)
-                .map(c -> (String) c.getByPath("recorderPath"))
+                .map(c -> (String) c.getByPath("dayDataPath"))
                 .orElse(defaultPath);
 
         Path dirPath = Paths.get(path);
@@ -74,5 +77,4 @@ public class Recorder implements Strategy {
         }
         return path;
     }
-
 }

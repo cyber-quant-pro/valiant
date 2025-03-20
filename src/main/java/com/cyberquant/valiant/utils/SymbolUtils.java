@@ -1,6 +1,12 @@
 package com.cyberquant.valiant.utils;
 
+import com.google.common.collect.Maps;
+
+import java.util.Map;
+
 public class SymbolUtils {
+
+    private static Map<String/*symbolCode*/,String/*exchangeCode*/> SYMBOL_EXCHANGE_MAPPING = Maps.newHashMap();
 
 
     public static String exchange(String localSymbol) {
@@ -40,6 +46,15 @@ public class SymbolUtils {
             return null;
         }
         return symbol.substring(symbol.length() - 2);
+    }
+
+
+    public static String exchangeOf(String symbol) {
+        return SYMBOL_EXCHANGE_MAPPING.get(symbol);
+    }
+
+    public static void updateSymbolExchangeMapping(String symbol, String exchange) {
+        SYMBOL_EXCHANGE_MAPPING.put(symbol, exchange);
     }
 
     public static void main(String[] args) {

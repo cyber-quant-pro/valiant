@@ -191,7 +191,7 @@ public class FileUtils {
                     header = line; // 使用现有表头
                 }
             } catch (IOException e) {
-                log.error("读取表头失败: {}", filePath, e);
+                log.error("read csv header error: {}", filePath, e);
                 return;
             }
         } else {
@@ -202,7 +202,7 @@ public class FileUtils {
                     writer.println(header);
                 }
             } catch (IOException e) {
-                log.error("创建文件失败: {}", filePath, e);
+                log.error("create file error: {}", filePath, e);
                 return;
             }
         }
@@ -247,9 +247,8 @@ public class FileUtils {
                 }
             }
             writer.println(String.join(",", values));
-            log.info("追加 Bar 成功: {}", filePath);
         } catch (IOException e) {
-            log.error("追加 Bar 失败: {}", filePath, e);
+            log.error("append bar error: {}", filePath, e);
         }
     }
 }

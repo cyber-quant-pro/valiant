@@ -3,6 +3,7 @@ package com.cyberquant.valiant;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.adapter.MdApi;
 import com.cyberquant.valiant.adapter.TdApi;
+import com.cyberquant.valiant.tool.AutoScheduler;
 import com.cyberquant.valiant.web.WebServer;
 import com.google.common.collect.Lists;
 import lombok.extern.slf4j.Slf4j;
@@ -65,6 +66,11 @@ public class App implements LifeCycle{
 
     public JSONObject config() {
         return config;
+    }
+
+
+    public void start(){
+        new AutoScheduler(this).schedule();
     }
 
 
