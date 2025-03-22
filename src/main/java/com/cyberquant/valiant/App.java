@@ -7,6 +7,7 @@ import com.cyberquant.valiant.tool.AutoScheduler;
 import com.cyberquant.valiant.web.WebServer;
 import com.google.common.collect.Lists;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.fusesource.jansi.Ansi;
 
@@ -134,7 +135,9 @@ public class App implements LifeCycle{
     }
 
     private void initStrategy(){
-        this.strategyList.forEach(Strategy::init);
+        if(CollectionUtils.isNotEmpty(strategyList)) {
+            this.strategyList.forEach(Strategy::init);
+        }
     }
 
     private void initWebServer() {
@@ -153,6 +156,10 @@ public class App implements LifeCycle{
         if(webServer != null) {
             webServer.destroy();
         }
+        if(CollectionUtils.isNotEmpty(strategyList)) {
+            strategyList.forEach(Strategy::destroy);
+        }
+
     }
 
     private void loop(){

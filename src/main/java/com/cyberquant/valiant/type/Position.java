@@ -21,7 +21,7 @@ public class Position {
 
     private Direction direction;
 
-    private long volume;
+    private int volume;
 
     /**
      * 持仓价
@@ -44,7 +44,7 @@ public class Position {
         symbol = data.getString("instrumentID");
         exchange = Exchange.valueOf(data.getString("exchangeID"));
         direction = DIRECTION_TYPE_MAP.get(data.getString("posiDirection"));
-        volume = data.getLong("openVolume");
+        volume = data.getInteger("openVolume");
         price = data.getDouble("price");
 
 

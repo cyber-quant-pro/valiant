@@ -11,6 +11,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
@@ -19,13 +21,16 @@ import static com.cyberquant.valiant.utils.SymbolUtils.product;
 @Slf4j
 public class DataCollector implements Strategy {
 
-    private final String defaultPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + "data" + File.separator + "day";
+    private final String defaultPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + "data" + File.separator + "dBar";
 
     private String dayDataPath;
+
+    private List<String> symbols = new ArrayList<>();
 
     @Override
     public void init() {
         dayDataPath = checkDir();
+        App.instance().action().subscribe(symbols);
     }
 
     @Override
@@ -45,8 +50,8 @@ public class DataCollector implements Strategy {
 
     @Override
     public void onContract(Contract contract) {
-        if(contract.getProduct()==Product.FUTURES){
-            App.instance().action().subscribe(contract.getSymbol());
+        if (contract.getProduct() == Product.FUTURES) {
+            symbols.add(contract.getSymbol());
         }
 
     }

@@ -2,9 +2,7 @@ package com.cyberquant.valiant;
 
 import com.cyberquant.valiant.type.*;
 
-public interface Strategy {
-
-    default void init(){}
+public interface Strategy extends LifeCycle{
 
     default void onTicket(Ticket ticket) {}
 

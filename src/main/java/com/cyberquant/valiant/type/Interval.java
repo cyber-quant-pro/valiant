@@ -6,6 +6,8 @@ public enum Interval {
 
     HOUR,
 
+    TAIL,
+
     DAY,
 
     ;

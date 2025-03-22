@@ -68,82 +68,6 @@ public class FileUtils {
         return bars;
     }
 
-    public static void overwrite(String filePath, List<Bar> bars) {
-        Path path = Path.of(filePath);
-        File file = path.toFile();
-        String header = DEFAULT_BAR_HEADER; // 默认表头
-        Map<String, Integer> fieldLoc = Maps.newHashMap();
-
-        // 检查文件是否存在并读取表头
-        if (file.exists()) {
-            try (BufferedReader reader = Files.newBufferedReader(path)) {
-                String line = reader.readLine();
-                if (line != null && !line.trim().isEmpty()) {
-                    header = line; // 使用文件中的表头
-                }
-            } catch (IOException e) {
-                log.error("overwrite error: {}", filePath, e);
-            }
-        } else {
-            // 文件不存在，创建目录
-            try {
-                Files.createDirectories(path.getParent());
-            } catch (IOException e) {
-                log.error("overwrite error: {}", path.getParent(), e);
-                return;
-            }
-        }
-
-        // 解析表头字段位置
-        String[] fields = header.split(",");
-        for (int i = 0; i < fields.length; i++) {
-            fieldLoc.put(fields[i], i);
-        }
-
-        // 写入文件
-        try (PrintWriter writer = new PrintWriter(Files.newOutputStream(path))) {
-
-            writer.println(header); // 写入表头
-            for (Bar bar : bars) {
-                String[] values = new String[fields.length];
-                for (Map.Entry<String, Integer> entry : fieldLoc.entrySet()) {
-                    String field = entry.getKey();
-                    int index = entry.getValue();
-                    switch (field) {
-                        case "time":
-                            values[index] = bar.getTime().toString();
-                            break;
-                        case "open":
-                            values[index] = String.format("%.2f", bar.getOpen());
-                            break;
-                        case "high":
-                            values[index] = String.format("%.2f", bar.getHigh());
-                            break;
-                        case "low":
-                            values[index] = String.format("%.2f", bar.getLow());
-                            break;
-                        case "close":
-                            values[index] = String.format("%.2f", bar.getClose());
-                            break;
-                        case "volume":
-                            values[index] = String.valueOf(bar.getVolume());
-                            break;
-                        case "openInterest":
-                            values[index] = String.valueOf(bar.getOpenInterest());
-                            break;
-                        default:
-                            values[index] = ""; // 未知字段填充空值
-                            break;
-                    }
-                }
-                writer.println(String.join(",", values));
-            }
-            log.info("overwrite success: {}", filePath);
-        } catch (IOException e) {
-            log.error("overwrite error: {}", filePath, e);
-        }
-    }
-
     public static Map<String/*localSymbol*/,List<Bar>> loadAll(String dirPath) {
         List<String> filePaths = getAllFilePaths(dirPath);
         Map<String,List<Bar>> result = Maps.newHashMap();
@@ -249,6 +173,82 @@ public class FileUtils {
             writer.println(String.join(",", values));
         } catch (IOException e) {
             log.error("append bar error: {}", filePath, e);
+        }
+    }
+
+    public static void overwrite(String filePath, List<Bar> bars) {
+        Path path = Path.of(filePath);
+        File file = path.toFile();
+        String header = DEFAULT_BAR_HEADER; // 默认表头
+        Map<String, Integer> fieldLoc = Maps.newHashMap();
+
+        // 检查文件是否存在并读取表头
+        if (file.exists()) {
+            try (BufferedReader reader = Files.newBufferedReader(path)) {
+                String line = reader.readLine();
+                if (line != null && !line.trim().isEmpty()) {
+                    header = line; // 使用文件中的表头
+                }
+            } catch (IOException e) {
+                log.error("overwrite error: {}", filePath, e);
+            }
+        } else {
+            // 文件不存在，创建目录
+            try {
+                Files.createDirectories(path.getParent());
+            } catch (IOException e) {
+                log.error("overwrite error: {}", path.getParent(), e);
+                return;
+            }
+        }
+
+        // 解析表头字段位置
+        String[] fields = header.split(",");
+        for (int i = 0; i < fields.length; i++) {
+            fieldLoc.put(fields[i], i);
+        }
+
+        // 写入文件
+        try (PrintWriter writer = new PrintWriter(Files.newOutputStream(path))) {
+
+            writer.println(header); // 写入表头
+            for (Bar bar : bars) {
+                String[] values = new String[fields.length];
+                for (Map.Entry<String, Integer> entry : fieldLoc.entrySet()) {
+                    String field = entry.getKey();
+                    int index = entry.getValue();
+                    switch (field) {
+                        case "time":
+                            values[index] = bar.getTime().toString();
+                            break;
+                        case "open":
+                            values[index] = String.format("%.2f", bar.getOpen());
+                            break;
+                        case "high":
+                            values[index] = String.format("%.2f", bar.getHigh());
+                            break;
+                        case "low":
+                            values[index] = String.format("%.2f", bar.getLow());
+                            break;
+                        case "close":
+                            values[index] = String.format("%.2f", bar.getClose());
+                            break;
+                        case "volume":
+                            values[index] = String.valueOf(bar.getVolume());
+                            break;
+                        case "openInterest":
+                            values[index] = String.valueOf(bar.getOpenInterest());
+                            break;
+                        default:
+                            values[index] = ""; // 未知字段填充空值
+                            break;
+                    }
+                }
+                writer.println(String.join(",", values));
+            }
+            log.info("overwrite success: {}", filePath);
+        } catch (IOException e) {
+            log.error("overwrite error: {}", filePath, e);
         }
     }
 }

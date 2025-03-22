@@ -2,8 +2,8 @@ package com.cyberquant.valiant;
 
 public interface LifeCycle {
 
-    void init() throws InterruptedException;
+    default void init(){}
 
-    void destroy();
+    default void destroy(){}
 
 }

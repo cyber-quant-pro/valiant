@@ -33,96 +33,251 @@ public class Action {
         return new Action(mdApi, tdApi);
     }
 
+    /**
+     * 登入
+     */
     public void userLogin() {
         justDo(this.tdApi.userLogin());
     }
 
+    /**
+     * 登出
+     */
     public void userLogout() {
         justDo(this.tdApi.userLogout());
     }
 
-    public void subscribe(String localSymbol) {
-        justDo(this.mdApi.subscribe(symbol(localSymbol)));
+    /**
+     * 订阅合约数据
+     *
+     * @param symbol 合约
+     */
+    public void subscribe(String symbol) {
+        justDo(this.mdApi.subscribe(symbol));
     }
 
-    public void unsubscribe(String localSymbol) {
-        justDo(this.mdApi.unsubscribe(symbol(localSymbol)));
+    /**
+     * 批量订阅合约
+     *
+     * @param symbols 合约列表
+     */
+    public void subscribe(List<String> symbols) {
+        justDo(this.mdApi.subscribe(symbols));
     }
 
+    /**
+     * 取消订阅
+     *
+     * @param symbol 合约
+     */
+    public void unsubscribe(String symbol) {
+        justDo(this.mdApi.unsubscribe(symbol));
+    }
+
+    /**
+     * 买开
+     *
+     * @param localSymbol 合约
+     * @param price       价格
+     * @param volume      手数
+     */
     public void buyOpen(String localSymbol, double price, int volume) {
         this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), true, price, volume, true);
     }
 
 
+    /**
+     * 买平
+     *
+     * @param localSymbol 合约
+     * @param price       价格
+     * @param volume      手数
+     */
     public void buyClose(String localSymbol, double price, int volume) {
         this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), true, price, volume, false);
     }
 
 
+    /**
+     * 卖开
+     *
+     * @param localSymbol 合约
+     * @param price       价格
+     * @param volume      手数
+     */
     public void sellOpen(String localSymbol, double price, int volume) {
-        this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), false, price, volume,true);
+        this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), false, price, volume, true);
     }
 
 
+    /**
+     * 卖平
+     *
+     * @param localSymbol 合约
+     * @param price       价格
+     * @param volume      手数
+     */
     public void sellClose(String localSymbol, double price, int volume) {
-        this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), false, price, volume,false);
-    }
-
-
-    public void cancel(String orderId, String localSymbol) {
-        this.tdApi.orderCancel(orderId,exchange(localSymbol),symbol(localSymbol));
+        this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), false, price, volume, false);
     }
 
     /**
-     * 撤掉所有未全部成交的报单
+     * 平仓
+     * 即平掉当前合约的所有仓位
+     *
+     * @param localSymbol 合约
+     * @param price       价格
      */
-    public void cancelAll() {
-        List<Order> orders = queryOrder(null,null,null);
-        List<Order> needCancelOrders = orders.stream()
-                .filter(o->Lists.newArrayList(Status.NO_TRADE,Status.PART_TRADED).contains(o.getStatus()))
-                .toList();
-        for (Order order : needCancelOrders) {
-            this.tdApi.orderCancel(order.getOrderId(),order.getExchange().name(),order.getSymbol());
+    public void close(String localSymbol, double price) {
+        List<Position> positions = queryPosition(localSymbol);
+        int sellVolume = 0;
+        int buyVolume = 0;
+        for (Position position : positions) {
+            if (Direction.BUY.equals(position.getDirection())) {
+                buyVolume += position.getVolume();
+            } else {
+                sellVolume += position.getVolume();
+            }
+        }
+        if (buyVolume != 0) {
+            buyClose(localSymbol, price, buyVolume);
+        }
+        if (sellVolume != 0) {
+            sellClose(localSymbol, price, sellVolume);
         }
     }
 
+    /**
+     * 转多
+     * <p>
+     * 1.如果当前存在空头仓位，则以传入价格平掉所有空头仓位。
+     * 2.以传入价格开对应的空头仓位
+     *
+     * @param localSymbol 合约
+     * @param price       买开的价格
+     * @param volume      手数
+     */
+    public void buySwitch(String localSymbol, double price, int volume) {
+        List<Position> positions = queryPosition(localSymbol);
+        int sellVolume = 0;
+        for (Position position : positions) {
+            if (Direction.SELL.equals(position.getDirection())) {
+                sellVolume += position.getVolume();
+            }
+        }
+        if (sellVolume != 0) {
+            sellClose(localSymbol, price, sellVolume);
+        }
+        buyOpen(localSymbol, price, volume);
+    }
+
+    /**
+     * 转空
+     * 1.如果当前存在多头仓位，则以传入价格平掉所有多头仓位
+     * 2.以传入价格开对应的多头仓位
+     *
+     * @param localSymbol 合约
+     * @param price       价格
+     * @param volume      手数
+     */
+    public void sellSwitch(String localSymbol, double price, int volume) {
+        List<Position> positions = queryPosition(localSymbol);
+        int buyVolume = 0;
+        for (Position position : positions) {
+            if (Direction.BUY.equals(position.getDirection())) {
+                buyVolume += position.getVolume();
+            }
+        }
+        if (buyVolume != 0) {
+            buyClose(localSymbol, price, buyVolume);
+        }
+        sellOpen(localSymbol, price, volume);
+    }
+
+
+    /**
+     * 撤单
+     *
+     * @param orderId     订单ID
+     * @param localSymbol 合约
+     */
+    public void cancel(String orderId, String localSymbol) {
+        this.tdApi.orderCancel(orderId, exchange(localSymbol), symbol(localSymbol));
+    }
+
+    /**
+     * 全撤
+     */
+    public void cancelAll() {
+        List<Order> orders = queryOrder(null, null, null);
+        List<Order> needCancelOrders = orders.stream().filter(o -> Lists.newArrayList(Status.NO_TRADE, Status.PART_TRADED).contains(o.getStatus())).toList();
+        for (Order order : needCancelOrders) {
+            this.tdApi.orderCancel(order.getOrderId(), order.getExchange().name(), order.getSymbol());
+        }
+    }
+
+    /**
+     * 账户查询
+     *
+     * @return 返回当前账户信息，包含权益/保证金占用/可用余额
+     */
     public Account queryAccount() {
         String res = justDoCall(this.tdApi.qryTradingAccount());
-        if(StringUtils.isBlank(res)){
+        if (StringUtils.isBlank(res)) {
             return null;
         }
         return new Account(JSON.parseObject(res));
     }
 
-    public List<Order> queryOrder(String localSymbol, LocalDateTime from,LocalDateTime to) {
-        String res = justDoCall(this.tdApi.qryOrder(symbol(localSymbol),null,null));
-        if(StringUtils.isBlank(res)){
+
+    /**
+     * 查询当前账户的报单信息
+     *
+     * @param localSymbol 合约  可以为空
+     * @param from        时间-开始  可以为空
+     * @param to          时间-结束  可以为空
+     * @return 符合条件的报单信息
+     */
+    public List<Order> queryOrder(String localSymbol, LocalDateTime from, LocalDateTime to) {
+        String res = justDoCall(this.tdApi.qryOrder(symbol(localSymbol), null, null));
+        if (StringUtils.isBlank(res)) {
             return null;
         }
         return JSON.parseArray(res).stream().map(o -> new Order((JSONObject) o)).toList();
     }
 
+    /**
+     * 查询当前账户的成交信息
+     *
+     * @param localSymbol 合约 可以为空
+     * @param from        时间-开始 可以为空
+     * @param to          时间-结束 可以为空
+     * @return 符合条件的成交信息
+     */
     public List<Trade> queryTrade(String localSymbol, LocalDateTime from, LocalDateTime to) {
-        String res = justDoCall(this.tdApi.qryTrade(symbol(localSymbol),null,null));
-        if(StringUtils.isBlank(res)){
+        String res = justDoCall(this.tdApi.qryTrade(symbol(localSymbol), null, null));
+        if (StringUtils.isBlank(res)) {
             return null;
         }
         return JSON.parseArray(res).stream().map(o -> new Trade((JSONObject) o)).toList();
     }
 
 
-    @Deprecated
+    /**
+     * 查询当前账户的持仓信息
+     *
+     * @param localSymbol 合约，可以为空
+     * @return 符合条件的持仓信息
+     */
     public List<Position> queryPosition(String localSymbol) {
         String res = justDoCall(this.tdApi.qryInvestorPosition(symbol(localSymbol)));
-        if(StringUtils.isBlank(res)){
+        if (StringUtils.isBlank(res)) {
             return null;
         }
         System.out.println(res);
         return null;
 //        return JSON.parseArray(res).stream().map(o -> new Position((JSONObject) o)).toList();
     }
-
-
 
 
 }

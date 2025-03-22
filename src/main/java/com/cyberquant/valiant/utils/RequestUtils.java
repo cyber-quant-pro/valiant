@@ -53,11 +53,17 @@ public class RequestUtils {
     public static CompletableFuture<Void> run(CTPRequest request, int requestId) {
         CompletableFuture future = new CompletableFuture<>();
         futures.put(requestId, future);
-        int res = request.execute(requestId);
-        if (res != 0) {
+        try{
+            int res = request.execute(requestId);
+            if (res != 0) {
+                futures.remove(requestId);
+                future.completeExceptionally(new RuntimeException(errorMsgOf(res)));
+            }
+        }catch (Exception e){
             futures.remove(requestId);
-            future.completeExceptionally(new RuntimeException(errorMsgOf(res)));
+            future.completeExceptionally(e);
         }
+
         return future;
     }
 

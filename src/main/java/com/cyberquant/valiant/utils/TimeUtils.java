@@ -34,6 +34,13 @@ public class TimeUtils {
         return LocalDate.parse(yyyyMMdd, DateTimeFormatter.BASIC_ISO_DATE).atStartOfDay();
     }
 
+    public static String formatDate(LocalDateTime date) {
+        if(date == null) {
+            return null;
+        }
+        return date.format(DateTimeFormatter.BASIC_ISO_DATE);
+    }
+
     public static LocalDateTime parseDateEvenNull(String yyyyMMdd) {
         try {
             return parseDate(yyyyMMdd);
