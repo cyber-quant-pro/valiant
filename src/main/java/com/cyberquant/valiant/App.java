@@ -83,15 +83,14 @@ public class App implements LifeCycle{
         String pattern = Optional.ofNullable(config.getString("pattern")).orElse("real");
         if (StringUtils.equals(pattern, "real")) {
             initCtp();
-            log.info("ctp init success");
             initStrategy();
-            log.info("strategy init success");
             initWebServer();
-            log.info("web server init success");
         } else if (StringUtils.equals(pattern, "looper")) {
             // todo
         }
         this.init = true;
+
+        log.info("app init success");
     }
 
     private void printBanner() {
@@ -126,7 +125,8 @@ public class App implements LifeCycle{
                 this.tdApi = tdApi;
                 tdApi.init();
             }
-            init = true;
+
+            log.info("ctp init success");
         } catch (Exception e) {
             //组件销毁
             destroy();
@@ -159,7 +159,9 @@ public class App implements LifeCycle{
         if(CollectionUtils.isNotEmpty(strategyList)) {
             strategyList.forEach(Strategy::destroy);
         }
+        this.init = false;
 
+        log.info("app destroy success");
     }
 
     private void loop(){

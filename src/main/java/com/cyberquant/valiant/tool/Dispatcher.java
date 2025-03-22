@@ -10,6 +10,7 @@ import com.cyberquant.valiant.utils.FileUtils;
 import com.cyberquant.valiant.utils.TimeUtils;
 import com.google.common.collect.Lists;
 import com.google.common.eventbus.Subscribe;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 
 import java.io.File;
@@ -29,39 +30,26 @@ import static com.cyberquant.valiant.utils.SymbolUtils.product;
 /**
  * 功能：分发ticket/合成Bar并分发
  */
+@Slf4j
 public class Dispatcher implements LifeCycle {
 
     private final List<Strategy> strategyList;
 
-    private final Map<String/*symbol*/, List<Ticket>> ticketMap = new HashMap<>();
+    private final Map<String/*symbol*/, List<Ticket>> ticketMap = new ConcurrentHashMap<>();
 
-    private final Map<String/*symbol*/,Ticket> lastTicketMap = new HashMap<>();
+    private final Map<String/*symbol*/,Ticket> lastTicketMap = new ConcurrentHashMap<>();
 
     private final Map<String, Object> lockMap = new ConcurrentHashMap<>();
 
-    private final Timer timer = new Timer();
+    private Timer timer;
 
-    private final ExecutorService ioExecutor = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors());
+    private ExecutorService ioExecutor;
 
     private final String mBarPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + "data" + File.separator + "mBar";
 
 
     public Dispatcher(List<Strategy> strategyList) {
         this.strategyList = strategyList;
-
-        LocalDateTime nextMinute = LocalDateTime.now().plusMinutes(1).withSecond(2).withNano(0);
-        timer.scheduleAtFixedRate(mBarTask(), TimeUtils.of(nextMinute), 1000 * 60);
-
-        LocalDateTime nextHour = LocalDateTime.now().plusHours(1).withMinute(0).withSecond(5).withNano(0);
-        timer.scheduleAtFixedRate(hBarTask(), TimeUtils.of(nextHour), 1000 * 60 * 60);
-
-        LocalDateTime todayAtTail = LocalDateTime.now().withHour(14).withMinute(57).withSecond(10).withNano(0);
-        timer.scheduleAtFixedRate(tBarTask(), TimeUtils.of(todayAtTail), 1000 * 60 * 60 * 24);
-
-        //当日下午3点+10秒缓冲(等待分钟线全部生成完成)，
-        LocalDateTime todayAt3PM = LocalDateTime.now().withHour(15).withMinute(0).withSecond(10).withNano(0);
-        timer.scheduleAtFixedRate(dBarTask(), TimeUtils.of(todayAt3PM), 1000 * 60 * 60 * 24);
-
     }
 
     @Subscribe
@@ -278,11 +266,30 @@ public class Dispatcher implements LifeCycle {
     @Override
     public void init() {
 
+        ioExecutor = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors());
+        timer = new Timer();
+
+        LocalDateTime nextMinute = LocalDateTime.now().plusMinutes(1).withSecond(2).withNano(0);
+        timer.scheduleAtFixedRate(mBarTask(), TimeUtils.of(nextMinute), 1000 * 60);
+
+        LocalDateTime nextHour = LocalDateTime.now().plusHours(1).withMinute(0).withSecond(5).withNano(0);
+        timer.scheduleAtFixedRate(hBarTask(), TimeUtils.of(nextHour), 1000 * 60 * 60);
+
+        LocalDateTime todayAtTail = LocalDateTime.now().withHour(14).withMinute(57).withSecond(10).withNano(0);
+        timer.scheduleAtFixedRate(tBarTask(), TimeUtils.of(todayAtTail), 1000 * 60 * 60 * 24);
+
+        //当日下午3点+10秒缓冲(等待分钟线全部生成完成)，
+        LocalDateTime todayAt3PM = LocalDateTime.now().withHour(15).withMinute(0).withSecond(10).withNano(0);
+        timer.scheduleAtFixedRate(dBarTask(), TimeUtils.of(todayAt3PM), 1000 * 60 * 60 * 24);
+
+        log.info("Dispatcher init success");
     }
 
     @Override
     public void destroy() {
         this.timer.cancel();
+        this.ioExecutor.shutdown();
+        log.info("Dispatcher destroy success");
     }
 
     private Bar buildBar(List<Ticket> tickets) {

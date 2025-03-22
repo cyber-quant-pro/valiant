@@ -18,7 +18,6 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 import static com.cyberquant.valiant.utils.RequestUtils.*;
-import static java.time.LocalDateTime.parse;
 
 
 @Slf4j
@@ -101,13 +100,14 @@ public class TdApi implements LifeCycle {
         contracts.forEach(c -> this.app.strategyList().forEach(s -> s.onContract(c)));
         log.info("dispatch contracts success");
 
-        log.info("td api init success");
+        log.info("tdApi init success");
 
     }
 
     @Override
     public void destroy() {
         api.Release();
+        log.info("tdApi destroy success");
     }
 
     public CompletableFuture<Void> registerFront() {

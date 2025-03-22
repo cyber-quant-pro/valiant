@@ -13,6 +13,7 @@ import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -25,17 +26,20 @@ public class LatestCollector implements Strategy {
     private final String defaultPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + "data" + File.separator + "latest";
     private String latestDataPath;
     private static final int MAX_BARS = 30; // 最大保存 30 个 Bar
+    private List<String> symbols = new ArrayList<>();
 
 
     @Override
     public void init() {
         latestDataPath = checkDir();
+        App.instance().action().subscribe(symbols);
+        log.info("LatestCollector  init success");
     }
 
     @Override
     public void onContract(Contract contract) {
         if(contract.getProduct()== Product.FUTURES){
-            App.instance().action().subscribe(contract.getSymbol());
+            symbols.add(contract.getSymbol());
         }
     }
 

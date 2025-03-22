@@ -5,10 +5,13 @@ import com.cyberquant.valiant.Action;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.type.OrderType;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
@@ -35,7 +38,21 @@ public class WebServer implements LifeCycle {
     @Override
     public void init() {
         server = HttpServer.create(new InetSocketAddress(8080), 0);
-        server.createContext("/action", exchange -> {
+        server.createContext("/action", actionHandler());
+        server.setExecutor(Executors.newFixedThreadPool(3));
+        server.start();
+        log.info("webServer init success");
+    }
+
+    @Override
+    public void destroy() {
+        server.stop(0);
+        log.info("webServer destroy success");
+    }
+
+
+    private HttpHandler actionHandler(){
+        return exchange -> {
             String response;
             int statusCode;
 
@@ -143,14 +160,7 @@ public class WebServer implements LifeCycle {
                 log.error(e.getMessage(), e);
             }
 
-        });
-        server.setExecutor(Executors.newFixedThreadPool(3));
-        server.start();
-    }
-
-    @Override
-    public void destroy() {
-        server.stop(0);
+        };
     }
 
     // 类型转换方法

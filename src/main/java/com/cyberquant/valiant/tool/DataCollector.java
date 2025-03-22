@@ -31,6 +31,7 @@ public class DataCollector implements Strategy {
     public void init() {
         dayDataPath = checkDir();
         App.instance().action().subscribe(symbols);
+        log.info("DataCollector init success");
     }
 
     @Override
@@ -43,7 +44,6 @@ public class DataCollector implements Strategy {
         String symbol = bar.getSymbol(); // 获取合约代码
         String exchangeCode = bar.getExchange().name(); // 获取交易所名称
 
-        // 从文件中读取现有数据，更新并写回
         Path path = Paths.get(dayDataPath, exchangeCode, product(symbol), localSymbol(symbol, exchangeCode) + ".csv");
         FileUtils.append(path.toString(),bar);
     }

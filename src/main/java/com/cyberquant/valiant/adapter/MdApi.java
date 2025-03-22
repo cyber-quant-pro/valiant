@@ -5,9 +5,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.tool.Dispatcher;
-import com.cyberquant.valiant.type.Exchange;
 import com.cyberquant.valiant.type.Ticket;
-import com.cyberquant.valiant.utils.RequestUtils;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import com.google.common.eventbus.AsyncEventBus;
@@ -16,10 +14,6 @@ import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.rationalityfrontline.jctp.*;
 
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -103,7 +97,7 @@ public class MdApi implements LifeCycle {
         justDo(userLogin());
         log.info("user login success");
 
-        log.info("md api init success");
+        log.info("maApi init success");
 
     }
 
@@ -115,6 +109,7 @@ public class MdApi implements LifeCycle {
         if(dispatcher != null) {
             dispatcher.destroy();
         }
+        log.info("mdApi destroy success");
     }
 
     public CompletableFuture<Void> registerFront() {
