@@ -83,6 +83,7 @@ public class Action {
      */
     public void buyOpen(String localSymbol, double price, int volume) {
         this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), true, price, volume, true);
+        log.info("buyOpen:localSymbol={},price={},volume={}", localSymbol, price, volume);
     }
 
 
@@ -95,6 +96,7 @@ public class Action {
      */
     public void buyClose(String localSymbol, double price, int volume) {
         this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), true, price, volume, false);
+        log.info("buyClose:localSymbol={},price={},volume={}", localSymbol, price, volume);
     }
 
 
@@ -107,6 +109,7 @@ public class Action {
      */
     public void sellOpen(String localSymbol, double price, int volume) {
         this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), false, price, volume, true);
+        log.info("sellOpen:localSymbol={},price={},volume={}", localSymbol, price,volume);
     }
 
 
@@ -119,6 +122,7 @@ public class Action {
      */
     public void sellClose(String localSymbol, double price, int volume) {
         this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), false, price, volume, false);
+        log.info("sellClose:localSymbol={},price={},volume={}", localSymbol, price,volume);
     }
 
     /**
@@ -145,6 +149,7 @@ public class Action {
         if (sellVolume != 0) {
             sellClose(localSymbol, price, sellVolume);
         }
+        log.info("close:localSymbol={},price={}", localSymbol, price);
     }
 
     /**
@@ -169,6 +174,7 @@ public class Action {
             sellClose(localSymbol, price, sellVolume);
         }
         buyOpen(localSymbol, price, volume);
+        log.info("buySwitch:localSymbol={},price={},volume={}", localSymbol, price,volume);
     }
 
     /**
@@ -192,6 +198,7 @@ public class Action {
             buyClose(localSymbol, price, buyVolume);
         }
         sellOpen(localSymbol, price, volume);
+        log.info("sellSwitch:localSymbol={},price={},volume={}", localSymbol, price,volume);
     }
 
 
@@ -203,6 +210,7 @@ public class Action {
      */
     public void cancel(String orderId, String localSymbol) {
         this.tdApi.orderCancel(orderId, exchange(localSymbol), symbol(localSymbol));
+        log.info("cancel:orderId={},localSymbol={}", orderId, localSymbol);
     }
 
     /**
@@ -214,6 +222,7 @@ public class Action {
         for (Order order : needCancelOrders) {
             this.tdApi.orderCancel(order.getOrderId(), order.getExchange().name(), order.getSymbol());
         }
+        log.info("cancelAll:needCancelOrders={}", needCancelOrders);
     }
 
     /**
@@ -274,9 +283,15 @@ public class Action {
         if (StringUtils.isBlank(res)) {
             return null;
         }
-        System.out.println(res);
-        return null;
-//        return JSON.parseArray(res).stream().map(o -> new Position((JSONObject) o)).toList();
+        return JSON.parseArray(res).stream().map(o -> new Position((JSONObject) o)).toList();
+    }
+
+    public TdApi tdApi(){
+        return this.tdApi;
+    }
+
+    public MdApi mdApi(){
+        return this.mdApi;
     }
 
 
