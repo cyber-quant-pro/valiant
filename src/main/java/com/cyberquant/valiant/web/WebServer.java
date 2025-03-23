@@ -46,7 +46,9 @@ public class WebServer implements LifeCycle {
 
     @Override
     public void destroy() {
-        server.stop(0);
+        if(server != null) {
+            server.stop(0);
+        }
         log.info("webServer destroy success");
     }
 

@@ -287,8 +287,13 @@ public class Dispatcher implements LifeCycle {
 
     @Override
     public void destroy() {
-        this.timer.cancel();
-        this.ioExecutor.shutdown();
+        if(timer != null) {
+            this.timer.cancel();
+        }
+        if(ioExecutor != null) {
+            ioExecutor.shutdown();
+        }
+
         log.info("Dispatcher destroy success");
     }
 

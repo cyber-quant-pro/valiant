@@ -4,7 +4,7 @@
 
   <groupId>com.cyberquant</groupId>
   <artifactId>valiant</artifactId>
-  <version>1.0.39</version>
+  <version>1.0.41</version>
   <packaging>jar</packaging>
 
   <name>valiant</name>
@@ -87,6 +87,19 @@
                     <target>16</target>
                 </configuration>
             </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-source-plugin</artifactId>
+            <version>3.3.0</version> <!-- 使用最新版本 -->
+            <executions>
+              <execution>
+                <id>attach-sources</id>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
         </plugins>
     </build>
 </project>
