@@ -112,7 +112,11 @@ public class TdApi implements LifeCycle {
 
     public CompletableFuture<Void> registerFront() {
         CTPRequest register = requestId -> {
-            api.RegisterFront(connectInfo.getString("tdAddress"));
+            String tdAddress = connectInfo.getString("tdAddress");
+            String[] address = tdAddress.split(",");
+            for (String addr : address) {
+                api.RegisterFront(addr);
+            }
             return 0;
         };
         return run(register, REGISTER_FRONT_REQ_ID);

@@ -114,7 +114,11 @@ public class MdApi implements LifeCycle {
 
     public CompletableFuture<Void> registerFront() {
         CTPRequest req = reqId -> {
-            api.RegisterFront(connectInfo.getString("mdAddress"));
+            String mdAddress = connectInfo.getString("mdAddress");
+            String[] address = mdAddress.split(",");
+            for (String addr : address) {
+                api.RegisterFront(addr);
+            }
             return 0;
         };
         return run(req, REGISTER_FRONT_REQ_ID);
