@@ -21,8 +21,11 @@ import static com.cyberquant.valiant.utils.SymbolUtils.symbol;
 @Slf4j
 public class Action {
 
-    private final MdApi mdApi;
-    private final TdApi tdApi;
+    private MdApi mdApi;
+    private TdApi tdApi;
+
+    Action() {
+    }
 
     private Action(MdApi mdApi, TdApi tdApi) {
         this.mdApi = mdApi;
@@ -109,7 +112,7 @@ public class Action {
      */
     public void sellOpen(String localSymbol, double price, int volume) {
         this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), false, price, volume, true);
-        log.info("sellOpen:localSymbol={},price={},volume={}", localSymbol, price,volume);
+        log.info("sellOpen:localSymbol={},price={},volume={}", localSymbol, price, volume);
     }
 
 
@@ -122,7 +125,7 @@ public class Action {
      */
     public void sellClose(String localSymbol, double price, int volume) {
         this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), false, price, volume, false);
-        log.info("sellClose:localSymbol={},price={},volume={}", localSymbol, price,volume);
+        log.info("sellClose:localSymbol={},price={},volume={}", localSymbol, price, volume);
     }
 
     /**
@@ -174,7 +177,7 @@ public class Action {
             sellClose(localSymbol, price, sellVolume);
         }
         buyOpen(localSymbol, price, volume);
-        log.info("buySwitch:localSymbol={},price={},volume={}", localSymbol, price,volume);
+        log.info("buySwitch:localSymbol={},price={},volume={}", localSymbol, price, volume);
     }
 
     /**
@@ -198,7 +201,7 @@ public class Action {
             buyClose(localSymbol, price, buyVolume);
         }
         sellOpen(localSymbol, price, volume);
-        log.info("sellSwitch:localSymbol={},price={},volume={}", localSymbol, price,volume);
+        log.info("sellSwitch:localSymbol={},price={},volume={}", localSymbol, price, volume);
     }
 
 
@@ -286,11 +289,11 @@ public class Action {
         return JSON.parseArray(res).stream().map(o -> new Position((JSONObject) o)).toList();
     }
 
-    public TdApi tdApi(){
+    public TdApi tdApi() {
         return this.tdApi;
     }
 
-    public MdApi mdApi(){
+    public MdApi mdApi() {
         return this.mdApi;
     }
 

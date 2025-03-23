@@ -37,7 +37,7 @@ public class WebServer implements LifeCycle {
     @SneakyThrows
     @Override
     public void init() {
-        server = HttpServer.create(new InetSocketAddress(8080), 0);
+        server = HttpServer.create(new InetSocketAddress(8888), 0);
         server.createContext("/action", actionHandler());
         server.setExecutor(Executors.newFixedThreadPool(3));
         server.start();

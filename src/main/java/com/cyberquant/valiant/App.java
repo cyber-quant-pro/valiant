@@ -4,15 +4,22 @@ import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.adapter.MdApi;
 import com.cyberquant.valiant.adapter.TdApi;
 import com.cyberquant.valiant.tool.AutoScheduler;
+import com.cyberquant.valiant.type.Bar;
+import com.cyberquant.valiant.utils.FileUtils;
+import com.cyberquant.valiant.utils.TimeUtils;
 import com.cyberquant.valiant.web.WebServer;
 import com.google.common.collect.Lists;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.fusesource.jansi.Ansi;
 
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 /**
  * Hello world!
@@ -48,11 +55,6 @@ public class App implements LifeCycle{
         return Action.with(mdApi, tdApi);
     }
 
-
-    public Data data(){
-        return null;
-    }
-
     private App(JSONObject config) {
         this.config = config;
     }
@@ -80,13 +82,29 @@ public class App implements LifeCycle{
             return;
         }
         printBanner();
+
         String pattern = Optional.ofNullable(config.getString("pattern")).orElse("real");
         if (StringUtils.equals(pattern, "real")) {
             initCtp();
             initStrategy();
             initWebServer();
-        } else if (StringUtils.equals(pattern, "looper")) {
-            // todo
+        } else if (StringUtils.equals(pattern, "test")) {
+            //1.加载数据
+            String dataPath = config.getString("dataPath");
+            if(StringUtils.isBlank(dataPath)) {
+                throw new RuntimeException("dataPath is empty");
+            }
+            Map<String/*localSymbol*/,List<Bar>> barMap = FileUtils.loadAll(dataPath);
+            if(MapUtils.isEmpty(barMap)) {
+                throw new RuntimeException("data is empty");
+            }
+
+            //2.策略初始化
+            initStrategy();
+
+            //3.开始回放,最终依赖trade.log进行数据分析
+            replay(barMap);
+
         }
         this.init = true;
 
@@ -143,6 +161,19 @@ public class App implements LifeCycle{
     private void initWebServer() {
         this.webServer = new WebServer(this);
         webServer.init();
+    }
+
+    private void replay(Map<String/*localSymbol*/,List<Bar>> barMap) {
+        //整合成按天的
+        Map<LocalDateTime,List<Bar>> barMapByDate = barMap.values().stream()
+                .flatMap(List::stream)
+                .collect(Collectors.groupingBy(Bar::getTime));
+
+        //按天进行回放
+        barMapByDate.forEach((date,bars)->{
+            TimeUtils.setTradingDay(date);
+            bars.forEach(bar-> strategyList.forEach(strategy->strategy.onBar(bar)));
+        });
     }
 
     @Override

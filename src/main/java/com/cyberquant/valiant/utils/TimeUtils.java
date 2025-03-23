@@ -65,4 +65,14 @@ public class TimeUtils {
             return null;
         }
     }
+
+
+    private static LocalDateTime TRADING_DAY = null;
+    public static LocalDateTime getTradingDay(){
+        return TRADING_DAY;
+    }
+
+    public static void setTradingDay(LocalDateTime tradingDay){
+        TRADING_DAY = tradingDay;
+    }
 }

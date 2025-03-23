@@ -24,19 +24,19 @@ public class Position {
     /**
      * 当前该合约方向的总持仓，随着客户开仓平仓而变动
      */
-    private int volume;
+    private long volume;
 
     /**
      * 当前该合约方向的今日持仓，随着客户开仓平今而变动
      * 注意 上期/能源 区分今仓和昨仓记录，昨仓平仓需要单独指定平昨仓。
      */
-    private int tdVolume;
+    private long tdVolume;
 
     /**
      * 昨日持仓，也即历史持仓，不在随着最新的开仓平今而变动，需要特别注意
      * 注意 上期/能源 区分今仓和昨仓记录，昨仓平仓需要单独指定平昨仓。
      */
-    private double ydVolume;
+    private long ydVolume;
 
     /**
      * 持仓价，即开仓成本，绝对按照开仓时的价格计算均值的
@@ -55,7 +55,7 @@ public class Position {
         direction = DIRECTION_TYPE_MAP.get(data.getString("posiDirection"));
         volume = data.getInteger("position");
         tdVolume = data.getInteger("todayPosition");
-        ydVolume = data.getDouble("ydPosition");
+        ydVolume = data.getLong("ydPosition");
         price = data.getDouble("openCost");
         pnl = data.getDouble("positionProfit");
 
