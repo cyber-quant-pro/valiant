@@ -21,15 +21,13 @@ import static com.cyberquant.valiant.utils.SymbolUtils.product;
 @Slf4j
 public class DataCollector implements Strategy {
 
-    private final String defaultPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + "data" + File.separator + "dBar";
-
-    private String dayDataPath;
+    private String dBarPath;
 
     private List<String> symbols = new ArrayList<>();
 
     @Override
     public void init() {
-        dayDataPath = checkDir();
+        dBarPath = checkDir();
         App.instance().action().subscribe(symbols);
         log.info("DataCollector init success");
     }
@@ -44,7 +42,7 @@ public class DataCollector implements Strategy {
         String symbol = bar.getSymbol(); // 获取合约代码
         String exchangeCode = bar.getExchange().name(); // 获取交易所名称
 
-        Path path = Paths.get(dayDataPath, exchangeCode, product(symbol), localSymbol(symbol, exchangeCode) + ".csv");
+        Path path = Paths.get(dBarPath, exchangeCode, product(symbol), localSymbol(symbol, exchangeCode) + ".csv");
         FileUtils.append(path.toString(),bar);
     }
 
@@ -57,9 +55,10 @@ public class DataCollector implements Strategy {
     }
 
     private String checkDir() {
+        String defaultPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + App.instance().name() + File.separator + "data" + File.separator + "dBar";
         String path = Optional.ofNullable(App.instance())
                 .map(App::config)
-                .map(c -> (String) c.getByPath("dayDataPath"))
+                .map(c -> (String) c.getByPath("dBarPath"))
                 .orElse(defaultPath);
 
         Path dirPath = Paths.get(path);

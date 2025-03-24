@@ -45,13 +45,13 @@ public class FileUtils {
                     } else {
                         String[] values = line.split(",");
                         Bar bar = new Bar();
-                        bar.setTime(LocalDateTime.parse(values[fieldLoc.get("time")]));
+                        bar.setTime(TimeUtils.parseDateTime(values[fieldLoc.get("time")]));
                         bar.setOpen(Double.parseDouble(values[fieldLoc.get("open")]));
                         bar.setHigh(Double.parseDouble(values[fieldLoc.get("high")]));
                         bar.setLow(Double.parseDouble(values[fieldLoc.get("low")]));
                         bar.setClose(Double.parseDouble(values[fieldLoc.get("close")]));
-                        bar.setVolume(Long.parseLong(values[fieldLoc.get("volume")]));
-                        bar.setOpenInterest(Long.parseLong(values[fieldLoc.get("openInterest")]));
+                        bar.setVolume((long)Double.parseDouble(values[fieldLoc.get("volume")]));
+                        bar.setOpenInterest((long)Double.parseDouble(values[fieldLoc.get("openInterest")]));
                         bar.setSymbol(SymbolUtils.symbol(localSymbol));
                         bar.setExchange(Exchange.valueOf(SymbolUtils.exchange(localSymbol)));
                         bar.setInterval(Interval.DAY);
@@ -73,7 +73,12 @@ public class FileUtils {
         Map<String,List<Bar>> result = Maps.newHashMap();
         for (String filePath : filePaths) {
             List<Bar> bars = load(filePath);
-            String localSymbol = new File(filePath).getName();
+            String fileName = new File(filePath).getName();
+            int dotIndex = fileName.lastIndexOf('.');
+            String localSymbol = fileName;
+            if (dotIndex > 0) {
+                localSymbol = fileName.substring(0, dotIndex);
+            }
             result.put(localSymbol, bars);
         }
         return result;

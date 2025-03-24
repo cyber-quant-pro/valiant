@@ -16,6 +16,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -37,11 +38,11 @@ public class WebServer implements LifeCycle {
     @SneakyThrows
     @Override
     public void init() {
-        server = HttpServer.create(new InetSocketAddress(8888), 0);
+        server =create();
         server.createContext("/action", actionHandler());
         server.setExecutor(Executors.newFixedThreadPool(3));
         server.start();
-        log.info("webServer init success");
+        log.info("webServer init success,bind on {}", server.getAddress().getPort());
     }
 
     @Override
@@ -50,6 +51,24 @@ public class WebServer implements LifeCycle {
             server.stop(0);
         }
         log.info("webServer destroy success");
+    }
+
+    private HttpServer create(){
+        int maxTimes = 10;
+        int port = 8888;
+        for (int i = 0; i < maxTimes; i++) {
+            try{
+                ++port;
+                return HttpServer.create(new InetSocketAddress(port), 0);
+            }catch (Exception e){
+                if(e instanceof BindException){
+                    log.warn("webServer bind port:{} exception,continue try...",port);
+                    continue;
+                }
+                throw new RuntimeException(e);
+            }
+        }
+        throw new RuntimeException("webServer init failed");
     }
 
 

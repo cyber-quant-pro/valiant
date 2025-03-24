@@ -39,10 +39,18 @@ public class App implements LifeCycle{
 
     private WebServer webServer;
 
+    private String name;
+
     private static App app;
 
-    public static App useConfig(JSONObject config) {
-        app = new App(config);
+    public static App useConfig(String name,JSONObject config) {
+        if(StringUtils.isBlank(name)){
+            throw new IllegalArgumentException("app name is null");
+        }
+        if(config == null){
+            throw new IllegalArgumentException("config is null");
+        }
+        app = new App(name,config);
         return app;
     }
 
@@ -51,11 +59,16 @@ public class App implements LifeCycle{
     }
 
 
+    public String name(){
+        return name;
+    }
+
     public Action action(){
         return Action.with(mdApi, tdApi);
     }
 
-    private App(JSONObject config) {
+    private App(String name,JSONObject config) {
+        this.name = name;
         this.config = config;
     }
 
@@ -90,7 +103,7 @@ public class App implements LifeCycle{
             initWebServer();
         } else if (StringUtils.equals(pattern, "test")) {
             //1.加载数据
-            String dataPath = config.getString("dataPath");
+            String dataPath = config.getString("dBarPath");
             if(StringUtils.isBlank(dataPath)) {
                 throw new RuntimeException("dataPath is empty");
             }
@@ -108,7 +121,7 @@ public class App implements LifeCycle{
         }
         this.init = true;
 
-        log.info("app init success");
+        log.info("app {} init success", name);
     }
 
     private void printBanner() {

@@ -1,6 +1,7 @@
 package com.cyberquant.valiant.tool;
 
 import com.alibaba.fastjson2.util.DateUtils;
+import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.Strategy;
 import com.cyberquant.valiant.type.Bar;
@@ -18,6 +19,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -45,7 +47,7 @@ public class Dispatcher implements LifeCycle {
 
     private ExecutorService ioExecutor;
 
-    private final String mBarPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + "data" + File.separator + "mBar";
+    private final String mBarPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + App.instance().name() + File.separator + "data" + File.separator + "mBar";
 
 
     public Dispatcher(List<Strategy> strategyList) {
@@ -54,6 +56,21 @@ public class Dispatcher implements LifeCycle {
 
     @Subscribe
     public void onTicket(Ticket ticket) {
+
+        LocalTime now = LocalTime.now();
+        LocalTime ticketTime = ticket.getTime().toLocalTime();
+        /*
+         * 数据更新时间戳是非交易时间，而且毫秒时间戳也不正常。
+         * 一般在开盘前提前登陆都会收到这样的垃圾数据，
+         * 是因为CTP初始化时会先导入一条行情数据。
+         * 有时日盘连上会重新再收到一次夜盘的行情数据，是因为CTP日盘初始化时会将夜盘的数据重新跑一遍，所以还会再推一遍夜盘行情数据。
+         * 这些都是垃圾数据，需要清洗掉
+         */
+        if(Math.abs(ticketTime.toSecondOfDay() - now.toSecondOfDay()) > 60) {
+            //无效数据，忽略之
+            return;
+        }
+
 
         Object lock = lockMap.computeIfAbsent(ticket.getSymbol(), s -> new Object());
         synchronized (lock) {
@@ -266,6 +283,12 @@ public class Dispatcher implements LifeCycle {
     @Override
     public void init() {
 
+        //创建mBar的文件夹
+        File mBarDir = new File(mBarPath);
+        if(!mBarDir.exists()) {
+            mBarDir.mkdirs();
+        }
+
         ioExecutor = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors());
         timer = new Timer();
 
@@ -363,6 +386,10 @@ public class Dispatcher implements LifeCycle {
         bar.setLow(low);
         bar.setVolume(volume);
         return bar;
+    }
+
+    public static void main(String[] args) {
+        System.out.println(new Dispatcher(null).mBarPath);
     }
 
 

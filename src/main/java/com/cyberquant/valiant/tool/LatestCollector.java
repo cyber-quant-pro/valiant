@@ -23,7 +23,6 @@ import static com.cyberquant.valiant.utils.SymbolUtils.product;
 @Slf4j
 public class LatestCollector implements Strategy {
 
-    private final String defaultPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + "data" + File.separator + "latest";
     private String latestDataPath;
     private static final int MAX_BARS = 30; // 最大保存 30 个 Bar
     private List<String> symbols = new ArrayList<>();
@@ -63,6 +62,8 @@ public class LatestCollector implements Strategy {
     }
 
     private String checkDir() {
+
+        String defaultPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + App.instance().name() + File.separator + "data" + File.separator + "latest";
         String path = Optional.ofNullable(App.instance())
                 .map(App::config)
                 .map(c -> (String) c.getByPath("latestDataPath"))

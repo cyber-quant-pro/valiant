@@ -76,6 +76,7 @@ public class MdApi implements LifeCycle {
         executor = Executors.newFixedThreadPool(10);
         mdEventBus = new AsyncEventBus("md",executor);
         dispatcher = new Dispatcher(app.strategyList());
+        dispatcher.init();
         mdEventBus.register(dispatcher);
 
         api = CThostFtdcMdApi.CreateFtdcMdApi();
@@ -206,7 +207,6 @@ public class MdApi implements LifeCycle {
 
         public void OnRtnDepthMarketData(CThostFtdcDepthMarketDataField pDepthMarketData) {
 
-            log.info("1111");
             if (pDepthMarketData != null) {
                 Ticket ticket = new Ticket(JSONObject.from(pDepthMarketData));
                 mdEventBus.post(ticket);
