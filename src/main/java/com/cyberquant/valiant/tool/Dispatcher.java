@@ -388,10 +388,6 @@ public class Dispatcher implements LifeCycle {
         return bar;
     }
 
-    public static void main(String[] args) {
-        System.out.println(new Dispatcher(null).mBarPath);
-    }
-
 
 
 }

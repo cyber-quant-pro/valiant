@@ -110,6 +110,9 @@ public class MdApi implements LifeCycle {
         if(dispatcher != null) {
             dispatcher.destroy();
         }
+        if(api != null) {
+            api.Release();
+        }
         log.info("mdApi destroy success");
     }
 
