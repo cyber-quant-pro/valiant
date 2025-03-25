@@ -7,6 +7,7 @@ import com.cyberquant.valiant.Strategy;
 import com.cyberquant.valiant.type.Bar;
 import com.cyberquant.valiant.type.Interval;
 import com.cyberquant.valiant.type.Ticket;
+import com.cyberquant.valiant.utils.AsyncUtils;
 import com.cyberquant.valiant.utils.FileUtils;
 import com.cyberquant.valiant.utils.TimeUtils;
 import com.google.common.collect.Lists;
@@ -24,6 +25,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.stream.Collectors;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
@@ -183,13 +185,15 @@ public class Dispatcher implements LifeCycle {
                 String nowDate = TimeUtils.formatDate(now);
                 String preDate = TimeUtils.formatDate(pre);
 
-                Map<String/*symbol*/, List<Bar>> barMap = new HashMap<>();
+                Map<String/*symbol*/, List<Bar>> barMap = new ConcurrentHashMap<>();
+
+                List<Future<?>> futures = Lists.newLinkedList();
 
                 //先处理昨天的夜盘数据
                 List<String> datePath = filePath.stream().filter(f -> f.contains(preDate)).toList();
                 if(CollectionUtils.isNotEmpty(datePath)) {
                     for (String p : datePath) {
-                        ioExecutor.submit(() -> {
+                        futures.add(ioExecutor.submit(() -> {
                             List<Bar> mBars = FileUtils.load(p);
                             if(CollectionUtils.isEmpty(mBars)) {
                                 return;
@@ -197,28 +201,33 @@ public class Dispatcher implements LifeCycle {
                             List<Bar> bars = mBars.stream().filter(b -> b.getTime().getHour() >= 21).toList();
                             String symbol = mBars.getFirst().getSymbol();
                             barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(bars);
-                        });
+                        }));
                     }
                 }
                 //在处理今天的数据
                 datePath = filePath.stream().filter(f -> f.contains(nowDate)).toList();
                 if(CollectionUtils.isNotEmpty(datePath)) {
                     for (String p : datePath) {
-                        ioExecutor.submit(() -> {
+                        futures.add(ioExecutor.submit(() -> {
                             List<Bar> mBars = FileUtils.load(p);
                             if(CollectionUtils.isEmpty(mBars)) {
                                 return;
                             }
                             String symbol = mBars.getFirst().getSymbol();
                             barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(mBars);
-                        });
+                        }));
                     }
                 }
+
+                //等待IO任务完成
+                AsyncUtils.wait(futures);
 
                 //汇总计算
                 for (List<Bar> bars : barMap.values()) {
                     Bar dBar = buildBar(bars, Interval.DAY);
-                    strategyList.forEach(strategy -> strategy.onBar(dBar));
+                    if(CollectionUtils.isNotEmpty(strategyList)){
+                        strategyList.forEach(strategy -> strategy.onBar(dBar));
+                    }
                 }
             }
         };
@@ -239,13 +248,15 @@ public class Dispatcher implements LifeCycle {
                 String nowDate = TimeUtils.formatDate(now);
                 String preDate = TimeUtils.formatDate(pre);
 
-                Map<String/*symbol*/, List<Bar>> barMap = new HashMap<>();
+                Map<String/*symbol*/, List<Bar>> barMap = new ConcurrentHashMap<>();
+
+                List<Future<?>> futures = Lists.newLinkedList();
 
                 //先处理昨天的夜盘数据
                 List<String> datePath = filePath.stream().filter(f -> f.contains(preDate)).toList();
                 if(CollectionUtils.isNotEmpty(datePath)) {
                     for (String p : datePath) {
-                        ioExecutor.submit(() -> {
+                        futures.add(ioExecutor.submit(() -> {
                             List<Bar> mBars = FileUtils.load(p);
                             if(CollectionUtils.isEmpty(mBars)) {
                                 return;
@@ -253,23 +264,26 @@ public class Dispatcher implements LifeCycle {
                             List<Bar> bars = mBars.stream().filter(b -> b.getTime().getHour() >= 21).toList();
                             String symbol = mBars.getFirst().getSymbol();
                             barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(bars);
-                        });
+                        }));
                     }
                 }
                 //在处理今天的数据
                 datePath = filePath.stream().filter(f -> f.contains(nowDate)).toList();
                 if(CollectionUtils.isNotEmpty(datePath)) {
                     for (String p : datePath) {
-                        ioExecutor.submit(() -> {
+                        futures.add(ioExecutor.submit(() -> {
                             List<Bar> mBars = FileUtils.load(p);
                             if(CollectionUtils.isEmpty(mBars)) {
                                 return;
                             }
                             String symbol = mBars.getFirst().getSymbol();
                             barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(mBars);
-                        });
+                        }));
                     }
                 }
+
+                //等待IO任务完成
+                AsyncUtils.wait(futures);
 
                 //汇总计算
                 for (List<Bar> bars : barMap.values()) {

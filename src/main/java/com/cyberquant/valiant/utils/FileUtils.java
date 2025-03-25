@@ -150,7 +150,7 @@ public class FileUtils {
                 int index = entry.getValue();
                 switch (field) {
                     case "time":
-                        values[index] = bar.getTime().toString();
+                        values[index] = TimeUtils.formatDateTime(bar.getTime());
                         break;
                     case "open":
                         values[index] = String.format("%.2f", bar.getOpen());

@@ -38,6 +38,14 @@ public class TimeUtils {
         return date.format(DateTimeFormatter.BASIC_ISO_DATE);
     }
 
+    public static String formatDateTime(LocalDateTime dateTime) {
+        if(dateTime == null) {
+            return null;
+        }
+        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyyMMdd HH:mm:ss");
+        return dateTime.format(formatter);
+    }
+
     public static LocalDateTime parseDateEvenNull(String yyyyMMdd) {
         try {
             return parseDate(yyyyMMdd);
