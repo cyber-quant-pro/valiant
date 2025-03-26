@@ -182,11 +182,21 @@ public class App implements LifeCycle{
                 .flatMap(List::stream)
                 .collect(Collectors.groupingBy(Bar::getTime));
 
-        //按天进行回放
-        barMapByDate.forEach((date,bars)->{
+        //按天从古至今进行回测
+        List<LocalDateTime> dates = Lists.newArrayList(barMapByDate.keySet())
+                .stream()
+                .sorted()
+                .toList();
+
+        for(LocalDateTime date : dates) {
             TimeUtils.setTradingDay(date);
-            bars.forEach(bar-> strategyList.forEach(strategy->strategy.onBar(bar)));
-        });
+            List<Bar> bars = barMapByDate.get(date);
+            //打乱顺序，模拟线上真实环境
+            Collections.shuffle(bars);
+            for(Bar bar : bars) {
+                strategyList.forEach(strategy -> strategy.onBar(bar));
+            }
+        }
     }
 
     @Override
