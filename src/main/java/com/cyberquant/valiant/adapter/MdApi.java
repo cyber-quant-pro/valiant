@@ -10,6 +10,7 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import com.google.common.eventbus.AsyncEventBus;
 import com.google.common.eventbus.EventBus;
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.rationalityfrontline.jctp.*;
@@ -49,7 +50,7 @@ public class MdApi implements LifeCycle {
     private final Set<String> subscribed = Sets.newHashSet();
 
     //需要释放的资源
-    private ExecutorService executor;
+    private ExecutorService dispatchExecutor;
 
     private Dispatcher dispatcher;
 
@@ -73,10 +74,12 @@ public class MdApi implements LifeCycle {
                 .map(c->c.getString("mdLibPath"));
         mdLibPath.ifPresent(System::load);
 
-        executor = Executors.newFixedThreadPool(10);
-        mdEventBus = new AsyncEventBus("md",executor);
+        dispatchExecutor = initDispatchExecutor();
+        mdEventBus = new AsyncEventBus("md",dispatchExecutor);
+
         dispatcher = new Dispatcher(app.strategyList());
         dispatcher.init();
+
         mdEventBus.register(dispatcher);
 
         api = CThostFtdcMdApi.CreateFtdcMdApi();
@@ -102,10 +105,18 @@ public class MdApi implements LifeCycle {
 
     }
 
+    private ExecutorService initDispatchExecutor() {
+        ThreadFactory threadFactory = new ThreadFactoryBuilder().setNameFormat("dispatch-pool-%d").setUncaughtExceptionHandler((t, e) -> log.error("dispatch exception", e)).build();
+
+        int corePoolSize = Runtime.getRuntime().availableProcessors();
+        int maximumPoolSize = corePoolSize * 2 + 1;
+        return new ThreadPoolExecutor(corePoolSize, maximumPoolSize, 300, TimeUnit.SECONDS, new LinkedBlockingDeque<>(), threadFactory);
+    }
+
     @Override
     public void destroy() {
-        if(executor != null) {
-            executor.shutdown();
+        if(dispatchExecutor != null) {
+            dispatchExecutor.shutdown();
         }
         if(dispatcher != null) {
             dispatcher.destroy();
@@ -210,11 +221,15 @@ public class MdApi implements LifeCycle {
 
         public void OnRtnDepthMarketData(CThostFtdcDepthMarketDataField pDepthMarketData) {
 
-            if (pDepthMarketData != null) {
-                Ticket ticket = new Ticket(JSONObject.from(pDepthMarketData));
-                mdEventBus.post(ticket);
-            } else {
-                log.error("NULL obj");
+            try {
+                if (pDepthMarketData != null) {
+                    Ticket ticket = new Ticket(JSONObject.from(pDepthMarketData));
+                    mdEventBus.post(ticket);
+                } else {
+                    log.error("NULL obj");
+                }
+            } catch (Throwable t) {
+                log.error("onRtnDepthMarketData", t);
             }
         }
 

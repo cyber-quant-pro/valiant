@@ -1,17 +1,18 @@
 package com.cyberquant.valiant.tool;
 
-import com.alibaba.fastjson2.util.DateUtils;
+import com.alibaba.fastjson2.JSON;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.Strategy;
 import com.cyberquant.valiant.type.Bar;
 import com.cyberquant.valiant.type.Interval;
 import com.cyberquant.valiant.type.Ticket;
-import com.cyberquant.valiant.utils.AsyncUtils;
 import com.cyberquant.valiant.utils.FileUtils;
+import com.cyberquant.valiant.utils.ThreadUtils;
 import com.cyberquant.valiant.utils.TimeUtils;
 import com.google.common.collect.Lists;
 import com.google.common.eventbus.Subscribe;
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 
@@ -22,11 +23,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.stream.Collectors;
+import java.util.concurrent.*;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
 import static com.cyberquant.valiant.utils.SymbolUtils.product;
@@ -101,38 +98,57 @@ public class Dispatcher implements LifeCycle {
         return new TimerTask() {
             @Override
             public void run() {
-                //由于延迟3秒，故而当前一定是下一分钟的了。
-                LocalDateTime endTime = LocalDateTime.now().withSecond(0).withNano(0);
+                try {
+                    //由于延迟3秒，故而当前一定是下一分钟的了。
+                    LocalDateTime endTime = LocalDateTime.now().withSecond(0).withNano(0);
 
-                for(String symbol : ticketMap.keySet()) {
-                    List<Ticket> tickets = ticketMap.get(symbol);
-                    if(CollectionUtils.isEmpty(tickets)) {
-                        continue;
-                    }
-                    Object lock = lockMap.computeIfAbsent(symbol, s -> new Object());
-                    synchronized (lock) {
-                        List<Ticket> preMinuteTickets = Lists.newLinkedList();
-                        List<Ticket> rest = Lists.newLinkedList();
-                        for (Ticket ticket : tickets) {
-                            if (ticket.getTime().isBefore(endTime)) {
-                                preMinuteTickets.add(ticket);
-                            } else {
-                                rest.add(ticket);
-                            }
-                        }
-                        Bar bar = buildBar(preMinuteTickets);
-                        if(bar == null){
+                    for (String symbol : ticketMap.keySet()) {
+                        List<Ticket> tickets = ticketMap.get(symbol);
+                        if (CollectionUtils.isEmpty(tickets)) {
                             continue;
                         }
+                        Object lock = lockMap.computeIfAbsent(symbol, s -> new Object());
+                        synchronized (lock) {
 
-                        ticketMap.put(symbol, rest);
-                        String exchangeCode = bar.getExchange().name();
-                        ioExecutor.submit(() -> {
-                            Path path = Paths.get(mBarPath, exchangeCode, product(symbol), TimeUtils.formatDate(endTime), localSymbol(symbol, exchangeCode) + ".csv");
-                            FileUtils.append(path.toString(),bar);
-                        });
-                        strategyList.forEach(strategy -> strategy.onBar(bar));
+                            //分离出前一分钟的
+                            List<Ticket> preMinuteTickets = Lists.newLinkedList();
+                            List<Ticket> rest = Lists.newLinkedList();
+                            for (Ticket ticket : tickets) {
+                                if (ticket.getTime().isBefore(endTime)) {
+                                    preMinuteTickets.add(ticket);
+                                } else {
+                                    rest.add(ticket);
+                                }
+                            }
+
+                            //构造分钟bar
+                            Bar mBar = buildBar(preMinuteTickets);
+                            if (mBar == null) {
+                                continue;
+                            }
+
+                            ticketMap.put(symbol, rest);
+                            String exchangeCode = mBar.getExchange().name();
+
+                            //将mBar回写到文件中
+                            ioExecutor.submit(() -> {
+                                Path path = Paths.get(mBarPath, exchangeCode, product(symbol), TimeUtils.formatDate(endTime), localSymbol(symbol, exchangeCode) + ".csv");
+                                FileUtils.append(path.toString(), mBar);
+                            });
+
+                            //执行回调函数
+                            for (Strategy strategy : strategyList) {
+                                try {
+                                    strategy.onBar(mBar);
+                                } catch (Throwable t) {
+                                    String errMsg = "strategy onBar error,mBar:%s,cause:%s".formatted(JSON.toJSONString(mBar), t.getMessage());
+                                    log.error(errMsg, t);
+                                }
+                            }
+                        }
                     }
+                } catch (Throwable t) {
+                    log.error("mBarTask error", t);
                 }
             }
         };
@@ -143,29 +159,50 @@ public class Dispatcher implements LifeCycle {
 
             @Override
             public void run() {
-                List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
-                if(CollectionUtils.isEmpty(filePath)) {
-                    return;
+
+                try{
+
+                    List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
+                    if(CollectionUtils.isEmpty(filePath)) {
+                        return;
+                    }
+
+                    //这里通过-1小时，兼容隔夜的情况
+                    LocalDateTime startTime = LocalDateTime.now().minusHours(1).withMinute(0).withSecond(0).withNano(0);
+                    String date = TimeUtils.formatDate(startTime);
+
+                    //获取当天的分钟bar的所有路径
+                    List<String> datePath = filePath.stream().filter(f -> f.contains(date)).toList();
+                    if(CollectionUtils.isEmpty(datePath)) {
+                        return;
+                    }
+
+                    //加载数据构造hBar
+                    List<Future<Bar>> futures = Lists.newLinkedList();
+                    for (String p : datePath) {
+                        futures.add(ioExecutor.submit(() -> {
+                            List<Bar> mBars = FileUtils.load(p);
+                            List<Bar> bars = mBars.stream().filter(b -> b.getTime().getHour() == startTime.getHour()).toList();
+                            return buildBar(bars, Interval.HOUR);
+                        }));
+                    }
+                    List<Bar> hBars = ThreadUtils.waitResult(futures);
+
+                    //调用回调函数
+                    for (Bar hBar : hBars) {
+                        for (Strategy strategy : strategyList) {
+                            try {
+                                strategy.onBar(hBar);
+                            } catch (Throwable t) {
+                                String errMsg = "strategy onBar error,bar:%s,cause:%s".formatted(JSON.toJSONString(hBar), t.getMessage());
+                                log.error(errMsg, t);
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    log.error("hBarTask error", t);
                 }
 
-                //这里通过-1小时，兼容隔夜的情况
-                LocalDateTime startTime = LocalDateTime.now().minusHours(1).withMinute(0).withSecond(0).withNano(0);
-                String date = TimeUtils.formatDate(startTime);
-
-                //获取当天的分钟bar的所有路径
-                List<String> datePath = filePath.stream().filter(f -> f.contains(date)).toList();
-                if(CollectionUtils.isEmpty(datePath)) {
-                    return;
-                }
-
-                for (String p : datePath) {
-                    ioExecutor.submit(() -> {
-                        List<Bar> mBars = FileUtils.load(p);
-                        List<Bar> bars = mBars.stream().filter(b -> b.getTime().getHour() == startTime.getHour()).toList();
-                        Bar hBar = buildBar(bars, Interval.HOUR);
-                        strategyList.forEach(strategy -> strategy.onBar(hBar));
-                    });
-                }
             }
         };
     }
@@ -174,61 +211,71 @@ public class Dispatcher implements LifeCycle {
         return new TimerTask() {
             @Override
             public void run() {
-                List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
-                if(CollectionUtils.isEmpty(filePath)) {
-                    return;
-                }
+                try{
+                    List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
+                    if(CollectionUtils.isEmpty(filePath)) {
+                        return;
+                    }
 
-                //因为存在夜盘，所以需要加载近两天的分钟Bar
-                LocalDateTime now = LocalDateTime.now();
-                LocalDateTime pre = now.minusDays(1);
-                String nowDate = TimeUtils.formatDate(now);
-                String preDate = TimeUtils.formatDate(pre);
+                    //因为存在夜盘，所以需要加载近两天的分钟Bar
+                    LocalDateTime now = LocalDateTime.now();
+                    LocalDateTime pre = now.minusDays(1);
+                    String nowDate = TimeUtils.formatDate(now);
+                    String preDate = TimeUtils.formatDate(pre);
 
-                Map<String/*symbol*/, List<Bar>> barMap = new ConcurrentHashMap<>();
+                    Map<String/*symbol*/, List<Bar>> barMap = new ConcurrentHashMap<>();
 
-                List<Future<?>> futures = Lists.newLinkedList();
+                    List<Future<?>> futures = Lists.newLinkedList();
 
-                //先处理昨天的夜盘数据
-                List<String> datePath = filePath.stream().filter(f -> f.contains(preDate)).toList();
-                if(CollectionUtils.isNotEmpty(datePath)) {
-                    for (String p : datePath) {
-                        futures.add(ioExecutor.submit(() -> {
-                            List<Bar> mBars = FileUtils.load(p);
-                            if(CollectionUtils.isEmpty(mBars)) {
-                                return;
+                    //先加载昨天的夜盘mBar数据
+                    List<String> datePath = filePath.stream().filter(f -> f.contains(preDate)).toList();
+                    if(CollectionUtils.isNotEmpty(datePath)) {
+                        for (String p : datePath) {
+                            futures.add(ioExecutor.submit(() -> {
+                                List<Bar> mBars = FileUtils.load(p);
+                                if(CollectionUtils.isEmpty(mBars)) {
+                                    return;
+                                }
+                                List<Bar> bars = mBars.stream().filter(b -> b.getTime().getHour() >= 21).toList();
+                                String symbol = mBars.getFirst().getSymbol();
+                                barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(bars);
+                            }));
+                        }
+                    }
+                    //在加载今天的mBar数据
+                    datePath = filePath.stream().filter(f -> f.contains(nowDate)).toList();
+                    if(CollectionUtils.isNotEmpty(datePath)) {
+                        for (String p : datePath) {
+                            futures.add(ioExecutor.submit(() -> {
+                                List<Bar> mBars = FileUtils.load(p);
+                                if(CollectionUtils.isEmpty(mBars)) {
+                                    return;
+                                }
+                                String symbol = mBars.getFirst().getSymbol();
+                                barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(mBars);
+                            }));
+                        }
+                    }
+
+                    //等待IO任务完成
+                    ThreadUtils.waitFinish(futures);
+
+                    //汇总计算
+                    for (List<Bar> bars : barMap.values()) {
+                        Bar dBar = buildBar(bars, Interval.DAY);
+                        for (Strategy strategy : strategyList) {
+                            try {
+                                strategy.onBar(dBar);
+                            } catch (Throwable t) {
+                                String errMsg = "strategy onBar error,bar:%s,cause:%s".formatted(JSON.toJSONString(dBar), t.getMessage());
+                                log.error(errMsg, t);
                             }
-                            List<Bar> bars = mBars.stream().filter(b -> b.getTime().getHour() >= 21).toList();
-                            String symbol = mBars.getFirst().getSymbol();
-                            barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(bars);
-                        }));
+                        }
                     }
-                }
-                //在处理今天的数据
-                datePath = filePath.stream().filter(f -> f.contains(nowDate)).toList();
-                if(CollectionUtils.isNotEmpty(datePath)) {
-                    for (String p : datePath) {
-                        futures.add(ioExecutor.submit(() -> {
-                            List<Bar> mBars = FileUtils.load(p);
-                            if(CollectionUtils.isEmpty(mBars)) {
-                                return;
-                            }
-                            String symbol = mBars.getFirst().getSymbol();
-                            barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(mBars);
-                        }));
-                    }
+                }catch (Throwable t) {
+                    log.error("dBarTask error", t);
                 }
 
-                //等待IO任务完成
-                AsyncUtils.wait(futures);
-
-                //汇总计算
-                for (List<Bar> bars : barMap.values()) {
-                    Bar dBar = buildBar(bars, Interval.DAY);
-                    if(CollectionUtils.isNotEmpty(strategyList)){
-                        strategyList.forEach(strategy -> strategy.onBar(dBar));
-                    }
-                }
             }
         };
     }
@@ -237,59 +284,71 @@ public class Dispatcher implements LifeCycle {
         return new TimerTask() {
             @Override
             public void run() {
-                List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
-                if(CollectionUtils.isEmpty(filePath)) {
-                    return;
-                }
-
-                //因为存在夜盘，所以需要加载近两天的分钟Bar
-                LocalDateTime now = LocalDateTime.now();
-                LocalDateTime pre = now.minusDays(1);
-                String nowDate = TimeUtils.formatDate(now);
-                String preDate = TimeUtils.formatDate(pre);
-
-                Map<String/*symbol*/, List<Bar>> barMap = new ConcurrentHashMap<>();
-
-                List<Future<?>> futures = Lists.newLinkedList();
-
-                //先处理昨天的夜盘数据
-                List<String> datePath = filePath.stream().filter(f -> f.contains(preDate)).toList();
-                if(CollectionUtils.isNotEmpty(datePath)) {
-                    for (String p : datePath) {
-                        futures.add(ioExecutor.submit(() -> {
-                            List<Bar> mBars = FileUtils.load(p);
-                            if(CollectionUtils.isEmpty(mBars)) {
-                                return;
-                            }
-                            List<Bar> bars = mBars.stream().filter(b -> b.getTime().getHour() >= 21).toList();
-                            String symbol = mBars.getFirst().getSymbol();
-                            barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(bars);
-                        }));
+                try{
+                    List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
+                    if(CollectionUtils.isEmpty(filePath)) {
+                        return;
                     }
-                }
-                //在处理今天的数据
-                datePath = filePath.stream().filter(f -> f.contains(nowDate)).toList();
-                if(CollectionUtils.isNotEmpty(datePath)) {
-                    for (String p : datePath) {
-                        futures.add(ioExecutor.submit(() -> {
-                            List<Bar> mBars = FileUtils.load(p);
-                            if(CollectionUtils.isEmpty(mBars)) {
-                                return;
-                            }
-                            String symbol = mBars.getFirst().getSymbol();
-                            barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(mBars);
-                        }));
+
+                    //因为存在夜盘，所以需要加载近两天的分钟Bar
+                    LocalDateTime now = LocalDateTime.now();
+                    LocalDateTime pre = now.minusDays(1);
+                    String nowDate = TimeUtils.formatDate(now);
+                    String preDate = TimeUtils.formatDate(pre);
+
+                    Map<String/*symbol*/, List<Bar>> barMap = new ConcurrentHashMap<>();
+
+                    List<Future<?>> futures = Lists.newLinkedList();
+
+                    //先加载昨天的夜盘的mBar数据
+                    List<String> datePath = filePath.stream().filter(f -> f.contains(preDate)).toList();
+                    if(CollectionUtils.isNotEmpty(datePath)) {
+                        for (String p : datePath) {
+                            futures.add(ioExecutor.submit(() -> {
+                                List<Bar> mBars = FileUtils.load(p);
+                                if(CollectionUtils.isEmpty(mBars)) {
+                                    return;
+                                }
+                                List<Bar> bars = mBars.stream().filter(b -> b.getTime().getHour() >= 21).toList();
+                                String symbol = mBars.getFirst().getSymbol();
+                                barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(bars);
+                            }));
+                        }
                     }
+                    //再加载今天的mBar数据
+                    datePath = filePath.stream().filter(f -> f.contains(nowDate)).toList();
+                    if(CollectionUtils.isNotEmpty(datePath)) {
+                        for (String p : datePath) {
+                            futures.add(ioExecutor.submit(() -> {
+                                List<Bar> mBars = FileUtils.load(p);
+                                if(CollectionUtils.isEmpty(mBars)) {
+                                    return;
+                                }
+                                String symbol = mBars.getFirst().getSymbol();
+                                barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(mBars);
+                            }));
+                        }
+                    }
+
+                    //等待IO任务完成
+                    ThreadUtils.waitFinish(futures);
+
+                    //汇总计算
+                    for (List<Bar> bars : barMap.values()) {
+                        Bar tBar = buildBar(bars, Interval.TAIL);
+                        for (Strategy strategy : strategyList) {
+                            try {
+                                strategy.onBar(tBar);
+                            } catch (Throwable t) {
+                                String errMsg = "strategy onBar error,bar:%s,cause:%s".formatted(JSON.toJSONString(tBar), t.getMessage());
+                                log.error(errMsg, t);
+                            }
+                        }
+                    }
+                }catch (Throwable t) {
+                    log.error("tBarTask error", t);
                 }
 
-                //等待IO任务完成
-                AsyncUtils.wait(futures);
-
-                //汇总计算
-                for (List<Bar> bars : barMap.values()) {
-                    Bar tBar = buildBar(bars, Interval.TAIL);
-                    strategyList.forEach(strategy -> strategy.onBar(tBar));
-                }
             }
         };
     }
@@ -303,7 +362,7 @@ public class Dispatcher implements LifeCycle {
             mBarDir.mkdirs();
         }
 
-        ioExecutor = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors());
+        ioExecutor = initIoExecutor();
         timer = new Timer();
 
         LocalDateTime nextMinute = LocalDateTime.now().plusMinutes(1).withSecond(2).withNano(0);
@@ -320,6 +379,16 @@ public class Dispatcher implements LifeCycle {
         timer.scheduleAtFixedRate(dBarTask(), TimeUtils.of(todayAt3PM), 1000 * 60 * 60 * 24);
 
         log.info("Dispatcher init success");
+    }
+
+    private ExecutorService initIoExecutor() {
+        ThreadFactory threadFactory = new ThreadFactoryBuilder()
+                .setNameFormat("io-pool-%d")
+                .setUncaughtExceptionHandler((t, e) -> log.error("io exception", e)).build();
+
+        int corePoolSize = Runtime.getRuntime().availableProcessors();
+        int maximumPoolSize = corePoolSize * 2 + 1;
+        return new ThreadPoolExecutor(corePoolSize,maximumPoolSize,300,TimeUnit.SECONDS,new LinkedBlockingDeque<>(),threadFactory);
     }
 
     @Override

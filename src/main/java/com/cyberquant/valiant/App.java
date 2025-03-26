@@ -1,5 +1,6 @@
 package com.cyberquant.valiant;
 
+import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.adapter.MdApi;
 import com.cyberquant.valiant.adapter.TdApi;
@@ -16,6 +17,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.fusesource.jansi.Ansi;
 
 import java.time.LocalDateTime;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -193,13 +195,21 @@ public class App implements LifeCycle{
                 .sorted()
                 .toList();
 
-        for(LocalDateTime date : dates) {
+        for (LocalDateTime date : dates) {
             TimeUtils.setTradingDay(date);
             List<Bar> bars = barMapByDate.get(date);
             //打乱顺序，模拟线上真实环境
             Collections.shuffle(bars);
-            for(Bar bar : bars) {
-                strategyList.forEach(strategy -> strategy.onBar(bar));
+            for (Bar bar : bars) {
+                for (Strategy strategy : strategyList) {
+                    try {
+                        strategy.onBar(bar);
+                    } catch (Throwable t) {
+                        String errMsg = "strategy onBar error,bar:%s,cause:%s".formatted(JSON.toJSONString(bar), t.getMessage());
+                        log.error(errMsg, t);
+                    }
+
+                }
             }
         }
     }

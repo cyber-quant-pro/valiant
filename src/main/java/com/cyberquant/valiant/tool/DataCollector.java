@@ -23,7 +23,7 @@ public class DataCollector implements Strategy {
 
     private String dBarPath;
 
-    private List<String> symbols = new ArrayList<>();
+    private final List<String> symbols = new ArrayList<>();
 
     @Override
     public void init() {
