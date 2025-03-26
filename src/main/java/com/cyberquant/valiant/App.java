@@ -64,7 +64,12 @@ public class App implements LifeCycle{
     }
 
     public Action action(){
-        return Action.with(mdApi, tdApi);
+        String pattern = Optional.ofNullable(config.getString("pattern")).orElse("real");
+        if (StringUtils.equals(pattern, "test")) {
+            return new TestAction();
+        } else {
+            return Action.with(mdApi, tdApi);
+        }
     }
 
     private App(String name,JSONObject config) {
