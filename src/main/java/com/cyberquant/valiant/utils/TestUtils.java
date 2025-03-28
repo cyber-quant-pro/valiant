@@ -1,152 +1,138 @@
 package com.cyberquant.valiant.utils;
 
 import com.cyberquant.valiant.type.*;
+import lombok.SneakyThrows;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import org.apache.commons.collections4.MapUtils;
+import org.apache.poi.ss.usermodel.*;
 
+import java.io.ByteArrayInputStream;
 import java.util.*;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.product;
 
 public class TestUtils {
 
-    public static class ContractSpec {
-        private double marginRate; // 保证金率，例如 0.1 表示 10%
-        private int contractSize; // 交易单元，例如每手对应的价值单位
+    private static Map<String/*product*/,Map<String/*field*/,String>> contractCache = new HashMap<>();
 
-        public ContractSpec(double marginRate, int contractSize) {
-            this.marginRate = marginRate;
-            this.contractSize = contractSize;
+    public static Contract getContract(String symbol) {
+        String product = product(symbol);
+        Map<String,String> fields = contractCache.get(product);
+        if(MapUtils.isEmpty(fields)){
+            return null;
         }
 
-        public double getMarginRate() {
-            return marginRate;
-        }
-
-        public int getContractSize() {
-            return contractSize;
-        }
+        Contract contract = new Contract();
+        contract.setSymbol(symbol);
+        contract.setLongMarginRatio(Double.parseDouble(fields.get("做多保证金率（按金额）")));
+        contract.setShortMarginRatio(Double.parseDouble(fields.get("做空保证金率（按金额）")));
+        contract.setSize((int)Double.parseDouble(fields.get("合约乘数")));
+        contract.setPriceTick(Double.parseDouble(fields.get("最小跳动")));
+        contract.setProduct(Product.FUTURES);
+        return contract;
     }
 
-    public static class Result {
-        private double finalEquity; // 最终权益
-        private double marginUsed;  // 保证金占用
+    @SneakyThrows
+    public static void fetchAndCacheContracts(){
+        final String URL_PATH = "http://openctp.cn/fees.xls"; // 指定路径
+        final OkHttpClient client = new OkHttpClient();
+        // 发起 HTTP 请求
+        Request request = new Request.Builder()
+                .url(URL_PATH)
+                .get()
+                .build();
 
-        public Result(double finalEquity, double marginUsed) {
-            this.finalEquity = finalEquity;
-            this.marginUsed = marginUsed;
-        }
+        try (Response response = client.newCall(request).execute()) {
+            if (!response.isSuccessful()) {
+                throw new Exception("Failed to fetch XLS: " + response.code());
+            }
 
-        public double getFinalEquity() {
-            return finalEquity;
-        }
+            // 解析 XLS 文件
+            byte[] xlsBytes = response.body().bytes();
+            try (ByteArrayInputStream bais = new ByteArrayInputStream(xlsBytes);
+                 Workbook workbook = WorkbookFactory.create(bais)) {
+                Sheet sheet = workbook.getSheetAt(0); // 第一个 Sheet
 
-        public double getMarginUsed() {
-            return marginUsed;
-        }
-    }
-
-    public static class PositionInfo {
-        long longVolume = 0;    // 多头仓位
-        long shortVolume = 0;   // 空头仓位
-        double longAvgPrice = 0.0;  // 多头平均价格
-        double shortAvgPrice = 0.0; // 空头平均价格
-    }
-
-    public static Result calculateEquityAndMargin(double initialEquity,List<Trade> trades, Map<String/*product*/, ContractSpec> contractSpecs) {
-        double cash = initialEquity;     // 当前现金
-        Map<String, PositionInfo> positions = new HashMap<>(); // 持仓信息
-
-        // 处理每笔交易
-        for (Trade trade : trades) {
-            String symbol = trade.getSymbol();
-            String product = product(symbol);
-            double price = trade.getPrice();
-            long volume = trade.getVolume();
-            Direction direction = trade.getDirection();
-            Offset offset = trade.getOffset();
-            double contractSize = contractSpecs.get(product).getContractSize();
-
-            PositionInfo pos = positions.getOrDefault(symbol, new PositionInfo());
-
-            if (direction == Direction.BUY) {
-                if (offset == Offset.OPEN) {
-                    // 买入开仓：增加多头仓位
-                    updateAvgPrice(pos, true, pos.longVolume, volume, price);
-                    pos.longVolume += volume;
-                    cash -= price * volume * contractSize;
-                } else if (offset == Offset.CLOSE && pos.longVolume > 0) {
-                    // 买入平仓：减少多头仓位，结算盈亏
-                    long closeVolume = Math.min(pos.longVolume, volume);
-                    double profit = (pos.longAvgPrice - price) * closeVolume * contractSize; // 多头盈亏
-                    cash += profit; // 结算盈亏到现金
-
-                    pos.longVolume -= closeVolume;
-                    cash -= price * volume * contractSize; // 平仓支付现金
+                // 获取表头
+                Row headerRow = sheet.getRow(0);
+                List<String> headers = new ArrayList<>();
+                for (Cell cell : headerRow) {
+                    headers.add(getCellValue(cell));
                 }
-            } else { // SELL
-                if (offset == Offset.OPEN) {
-                    // 卖出开仓：增加空头仓位
-                    updateAvgPrice(pos, false, pos.shortVolume, volume, price);
-                    pos.shortVolume += volume;
-                    cash += price * volume * contractSize;
-                } else if (offset == Offset.CLOSE && pos.shortVolume > 0) {
-                    // 卖出平仓：减少空头仓位，结算盈亏
-                    long closeVolume = Math.min(pos.shortVolume, volume);
-                    double profit = (price - pos.shortAvgPrice) * closeVolume * contractSize; // 空头盈亏
-                    cash += profit; // 结算盈亏到现金
 
-                    pos.shortVolume -= closeVolume;
-                    cash += price * volume * contractSize; // 平仓收到现金
+                // 按品种代码聚合
+                Map<String, List<Map<String, String>>> symbolDataMap = new HashMap<>();
+                Iterator<Row> rowIterator = sheet.iterator();
+                if (rowIterator.hasNext()) rowIterator.next(); // 跳过表头
+
+                while (rowIterator.hasNext()) {
+                    Row row = rowIterator.next();
+                    Map<String, String> rowData = new HashMap<>();
+                    for (int i = 0; i < headers.size(); i++) {
+                        rowData.put(headers.get(i), getCellValue(row.getCell(i)));
+                    }
+                    String symbolCode = rowData.get("品种代码");
+                    symbolDataMap.computeIfAbsent(symbolCode, k -> new ArrayList<>()).add(rowData);
                 }
-            }
 
-            if (pos.longVolume > 0 || pos.shortVolume > 0) {
-                positions.put(symbol, pos);
-            } else {
-                positions.remove(symbol);
-            }
-        }
+                // 聚合：按品种代码统计其他字段的出现次数
+                Map<String, Map<String, String>> aggregatedData = new HashMap<>();
+                for (Map.Entry<String, List<Map<String, String>>> entry : symbolDataMap.entrySet()) {
+                    String symbolCode = entry.getKey();
+                    List<Map<String, String>> rows = entry.getValue();
 
-        // 计算保证金占用
-        double marginUsed = 0.0;
-        for (Map.Entry<String, PositionInfo> entry : positions.entrySet()) {
-            String symbol = entry.getKey();
-            String product = product(symbol);
-            PositionInfo pos = entry.getValue();
-            ContractSpec spec = contractSpecs.get(product);
-            double longMargin = pos.longVolume * pos.longAvgPrice * spec.getContractSize() * spec.getMarginRate();
-            double shortMargin = pos.shortVolume * pos.shortAvgPrice * spec.getContractSize() * spec.getMarginRate();
-            marginUsed += longMargin + shortMargin;
-        }
+                    // 统计每个字段的出现次数
+                    Map<String, Map<String, Integer>> fieldValueCounts = new HashMap<>();
+                    for (String header : headers) {
+                        if (!header.equals("品种代码")) { // 排除品种代码本身
+                            fieldValueCounts.put(header, new HashMap<>());
+                        }
+                    }
 
-        // 最终权益 = 现金 + 未实现盈亏
-        double finalEquity = cash;
-        for (Map.Entry<String, PositionInfo> entry : positions.entrySet()) {
-            String symbol = entry.getKey();
-            String product = product(symbol);
-            PositionInfo pos = entry.getValue();
-            double contractSize = contractSpecs.get(product).getContractSize();
-            // 未实现盈亏暂时用平均价格计算（实际应使用当前市场价格）
-            double longValue = pos.longVolume * pos.longAvgPrice * contractSize;
-            double shortValue = -pos.shortVolume * pos.shortAvgPrice * contractSize;
-            finalEquity += longValue + shortValue;
-        }
+                    for (Map<String, String> row : rows) {
+                        for (String header : headers) {
+                            if (!header.equals("品种代码")) {
+                                String value = row.get(header);
+                                fieldValueCounts.get(header).merge(value, 1, Integer::sum);
+                            }
+                        }
+                    }
 
-        return new Result(finalEquity, marginUsed);
-    }
-
-    private static void updateAvgPrice(PositionInfo pos, boolean isLong, long currentVolume, long volume, double price) {
-        if (isLong) {
-            if (currentVolume == 0) {
-                pos.longAvgPrice = price;
-            } else {
-                pos.longAvgPrice = (pos.longAvgPrice * currentVolume + price * volume) / (currentVolume + volume);
-            }
-        } else {
-            if (currentVolume == 0) {
-                pos.shortAvgPrice = price;
-            } else {
-                pos.shortAvgPrice = (pos.shortAvgPrice * currentVolume + price * volume) / (currentVolume + volume);
+                    // 取出现次数最多的值
+                    Map<String, String> aggregatedRow = new HashMap<>();
+                    for (String header : headers) {
+                        if (!header.equals("品种代码")) {
+                            String mostFrequentValue = getMostFrequent(fieldValueCounts.get(header));
+                            aggregatedRow.put(header, mostFrequentValue);
+                        }
+                    }
+                    aggregatedData.put(symbolCode, aggregatedRow);
+                }
+                contractCache.putAll(aggregatedData);
             }
         }
     }
+
+    private static String getCellValue(Cell cell) {
+        if (cell == null) return "";
+        switch (cell.getCellType()) {
+            case STRING: return cell.getStringCellValue();
+            case NUMERIC: return DateUtil.isCellDateFormatted(cell)
+                    ? cell.getDateCellValue().toString()
+                    : String.valueOf(cell.getNumericCellValue());
+            case BOOLEAN: return String.valueOf(cell.getBooleanCellValue());
+            case FORMULA: return cell.getCellFormula();
+            default: return "";
+        }
+    }
+
+    private static String getMostFrequent(Map<String, Integer> countMap) {
+        return countMap.entrySet().stream()
+                .max(Map.Entry.comparingByValue())
+                .map(Map.Entry::getKey)
+                .orElse("");
+    }
+
 }

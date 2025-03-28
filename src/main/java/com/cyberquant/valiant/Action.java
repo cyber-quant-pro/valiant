@@ -85,8 +85,13 @@ public class Action {
      * @param volume      手数
      */
     public void buyOpen(String localSymbol, double price, int volume) {
+        if (volume <= 0) {
+            log.info("buyOpen:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this buyOpen", App.instance().tradingDay(), localSymbol, price, volume);
+            return;
+        }
+
         this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), true, price, volume, true);
-        log.info("buyOpen:localSymbol={},price={},volume={}", localSymbol, price, volume);
+        log.info("buyOpen:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
     }
 
 
@@ -98,8 +103,12 @@ public class Action {
      * @param volume      手数
      */
     public void buyClose(String localSymbol, double price, int volume) {
+        if (volume <= 0) {
+            log.info("buyClose:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this buyClose", App.instance().tradingDay(), localSymbol, price, volume);
+            return;
+        }
         this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), true, price, volume, false);
-        log.info("buyClose:localSymbol={},price={},volume={}", localSymbol, price, volume);
+        log.info("buyClose:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
     }
 
 
@@ -111,8 +120,12 @@ public class Action {
      * @param volume      手数
      */
     public void sellOpen(String localSymbol, double price, int volume) {
+        if (volume <= 0) {
+            log.info("sellOpen:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this sellOpen", App.instance().tradingDay(), localSymbol, price, volume);
+            return;
+        }
         this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), false, price, volume, true);
-        log.info("sellOpen:localSymbol={},price={},volume={}", localSymbol, price, volume);
+        log.info("sellOpen:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
     }
 
 
@@ -124,8 +137,12 @@ public class Action {
      * @param volume      手数
      */
     public void sellClose(String localSymbol, double price, int volume) {
+        if (volume <= 0) {
+            log.info("sellClose:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this sellClose", App.instance().tradingDay(), localSymbol, price, volume);
+            return;
+        }
         this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), false, price, volume, false);
-        log.info("sellClose:localSymbol={},price={},volume={}", localSymbol, price, volume);
+        log.info("sellClose:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
     }
 
     /**
@@ -152,7 +169,7 @@ public class Action {
         if (sellVolume != 0) {
             sellClose(localSymbol, price, sellVolume);
         }
-        log.info("close:localSymbol={},price={}", localSymbol, price);
+        log.info("close:tradingDay={},localSymbol={},price={}", App.instance().tradingDay(), localSymbol, price);
     }
 
     /**
@@ -177,7 +194,7 @@ public class Action {
             sellClose(localSymbol, price, sellVolume);
         }
         buyOpen(localSymbol, price, volume);
-        log.info("buySwitch:localSymbol={},price={},volume={}", localSymbol, price, volume);
+        log.info("buySwitch:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
     }
 
     /**
@@ -201,7 +218,7 @@ public class Action {
             buyClose(localSymbol, price, buyVolume);
         }
         sellOpen(localSymbol, price, volume);
-        log.info("sellSwitch:localSymbol={},price={},volume={}", localSymbol, price, volume);
+        log.info("sellSwitch:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
     }
 
 
@@ -213,7 +230,7 @@ public class Action {
      */
     public void cancel(String orderId, String localSymbol) {
         this.tdApi.orderCancel(orderId, exchange(localSymbol), symbol(localSymbol));
-        log.info("cancel:orderId={},localSymbol={}", orderId, localSymbol);
+        log.info("cancel:tradingDay={},orderId={},localSymbol={}", App.instance().tradingDay(), orderId, localSymbol);
     }
 
     /**
@@ -225,7 +242,7 @@ public class Action {
         for (Order order : needCancelOrders) {
             this.tdApi.orderCancel(order.getOrderId(), order.getExchange().name(), order.getSymbol());
         }
-        log.info("cancelAll:needCancelOrders={}", needCancelOrders);
+        log.info("cancelAll:tradingDay={},needCancelOrders={}", App.instance().tradingDay(), needCancelOrders);
     }
 
     /**

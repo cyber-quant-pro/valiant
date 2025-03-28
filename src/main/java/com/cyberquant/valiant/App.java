@@ -6,10 +6,15 @@ import com.cyberquant.valiant.adapter.MdApi;
 import com.cyberquant.valiant.adapter.TdApi;
 import com.cyberquant.valiant.tool.AutoScheduler;
 import com.cyberquant.valiant.type.Bar;
+import com.cyberquant.valiant.type.Contract;
+import com.cyberquant.valiant.type.Position;
 import com.cyberquant.valiant.utils.FileUtils;
+import com.cyberquant.valiant.utils.SymbolUtils;
+import com.cyberquant.valiant.utils.TestUtils;
 import com.cyberquant.valiant.utils.TimeUtils;
 import com.cyberquant.valiant.web.WebServer;
 import com.google.common.collect.Lists;
+import com.google.common.collect.Maps;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
@@ -22,6 +27,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
+
+import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
+import static com.cyberquant.valiant.utils.SymbolUtils.symbol;
 
 /**
  * Hello world!
@@ -43,7 +51,14 @@ public class App implements LifeCycle{
 
     private String name;
 
+    private LocalDateTime tradingDay;
+
     private static App app;
+
+    private App(String name,JSONObject config) {
+        this.name = name;
+        this.config = config;
+    }
 
     public static App useConfig(String name,JSONObject config) {
         if(StringUtils.isBlank(name)){
@@ -68,15 +83,19 @@ public class App implements LifeCycle{
     public Action action(){
         String pattern = Optional.ofNullable(config.getString("pattern")).orElse("real");
         if (StringUtils.equals(pattern, "test")) {
-            return new TestAction();
+            return TestAction.instance();
         } else {
             return Action.with(mdApi, tdApi);
         }
     }
 
-    private App(String name,JSONObject config) {
-        this.name = name;
-        this.config = config;
+    public LocalDateTime tradingDay() {
+        String pattern = Optional.ofNullable(config.getString("pattern")).orElse("real");
+        if (StringUtils.equals(pattern, "test")) {
+            return tradingDay;
+        } else {
+            return TimeUtils.parseDate(mdApi.getTradingDay());
+        }
     }
 
     public void addStrategy(Strategy strategy) {
@@ -109,15 +128,8 @@ public class App implements LifeCycle{
             initStrategy();
             initWebServer();
         } else if (StringUtils.equals(pattern, "test")) {
-            //1.加载数据
-            String dataPath = config.getString("dBarPath");
-            if(StringUtils.isBlank(dataPath)) {
-                throw new RuntimeException("dataPath is empty");
-            }
-            Map<String/*localSymbol*/,List<Bar>> barMap = FileUtils.loadAll(dataPath);
-            if(MapUtils.isEmpty(barMap)) {
-                throw new RuntimeException("data is empty");
-            }
+            //1.数据初始化
+            Map<String,List<Bar>> barMap = initTestData();
 
             //2.策略初始化
             initStrategy();
@@ -167,20 +179,67 @@ public class App implements LifeCycle{
             log.info("ctp init success");
         } catch (Exception e) {
             //组件销毁
+            log.error("ctp init error", e);
             destroy();
             throw new RuntimeException(e);
         }
     }
 
     private void initStrategy(){
-        if(CollectionUtils.isNotEmpty(strategyList)) {
-            this.strategyList.forEach(Strategy::init);
+        try {
+            if (CollectionUtils.isNotEmpty(strategyList)) {
+                this.strategyList.forEach(Strategy::init);
+            }
+        } catch (Exception e) {
+            log.error("strategy init error", e);
+            destroy();
+            throw new RuntimeException(e);
         }
+
     }
 
     private void initWebServer() {
-        this.webServer = new WebServer(this);
-        webServer.init();
+        try {
+            this.webServer = new WebServer(this);
+            webServer.init();
+        } catch (Exception e) {
+            log.error("webServer init error", e);
+            destroy();
+            throw new RuntimeException(e);
+        }
+
+    }
+
+
+    private Map<String/*localSymbol*/,List<Bar>> initTestData(){
+        try{
+            //1.加载数据
+            String dataPath = config.getString("dBarPath");
+            if(StringUtils.isBlank(dataPath)) {
+                throw new RuntimeException("dataPath is empty");
+            }
+            Map<String/*localSymbol*/,List<Bar>> barMap = FileUtils.loadAll(dataPath);
+            if(MapUtils.isEmpty(barMap)) {
+                throw new RuntimeException("data is empty");
+            }
+
+            //2.加载并分发contracts
+            TestUtils.fetchAndCacheContracts();
+            List<String> symbols = barMap.keySet().stream().map(SymbolUtils::symbol).toList();
+            for (String symbol : symbols) {
+                Contract testContract = TestUtils.getContract(symbol);
+                for (Strategy strategy : strategyList) {
+                    strategy.onContract(testContract);
+                }
+            }
+
+            return barMap;
+        } catch (Exception e) {
+            log.error("test data init error", e);
+            destroy();
+            throw new RuntimeException(e);
+        }
+
     }
 
     private void replay(Map<String/*localSymbol*/,List<Bar>> barMap) {
@@ -196,7 +255,9 @@ public class App implements LifeCycle{
                 .toList();
 
         for (LocalDateTime date : dates) {
-            TimeUtils.setTradingDay(date);
+            log.info("replay date start: {}", date);
+            //设置当前的tradingDay
+            this.tradingDay = date;
             List<Bar> bars = barMapByDate.get(date);
             //打乱顺序，模拟线上真实环境
             Collections.shuffle(bars);
@@ -212,6 +273,17 @@ public class App implements LifeCycle{
                 }
             }
         }
+
+        //最后一天,强制以最后一天的收盘价平仓
+        List<Position> positions = App.instance().action().queryPosition(null);
+        List<Bar> bars = barMapByDate.get(dates.getLast());
+        for (Position p : positions) {
+            Bar lastBar = bars.stream().filter(b->b.getSymbol().equals(p.getSymbol())).findFirst().orElse(null);
+            String localSymbol = localSymbol(p.getSymbol(),p.getExchange().name());
+            App.instance().action().close(localSymbol,lastBar.getClose());
+        }
+
+
     }
 
     @Override
