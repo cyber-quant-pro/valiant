@@ -176,7 +176,7 @@ public class Action {
      * 转多
      * <p>
      * 1.如果当前存在空头仓位，则以传入价格平掉所有空头仓位。
-     * 2.以传入价格开对应的空头仓位
+     * 2.以传入价格开对应的多头仓位
      *
      * @param localSymbol 合约
      * @param price       买开的价格
@@ -200,7 +200,7 @@ public class Action {
     /**
      * 转空
      * 1.如果当前存在多头仓位，则以传入价格平掉所有多头仓位
-     * 2.以传入价格开对应的多头仓位
+     * 2.以传入价格开对应的空头仓位
      *
      * @param localSymbol 合约
      * @param price       价格

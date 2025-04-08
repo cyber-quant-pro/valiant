@@ -270,6 +270,11 @@ public class TestAction extends Action {
                     // 平仓：释放保证金，更新盈亏
                     long needRelease = volume;
                     for (PositionDetail detail : positionDetails) {
+
+                        if(needRelease==0){
+                            break;
+                        }
+
                         if (detail.getSymbol().equals(symbol) && detail.getDirection().equals(direction)) {
                             long canReleased = detail.getVolume() - detail.getCloseVolume();
                             if (canReleased > 0) {

@@ -6,6 +6,7 @@ import com.cyberquant.valiant.type.Interval;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.collections4.CollectionUtils;
 
 import java.io.*;
 import java.nio.file.Files;
@@ -26,44 +27,44 @@ public class FileUtils {
 
     public static List<Bar> load(String filePath) {
         Path path = Path.of(filePath);
+        if(!filePath.endsWith("csv")){
+            log.warn("The file {} is not a CSV file", filePath);
+            return Lists.newArrayList();
+        }
+
         String localSymbol = new File(filePath).getName();
-        File file = path.toFile();
         Map<String, Integer> fieldLoc = Maps.newHashMap();
         List<Bar> bars = Lists.newArrayList();
-        if (file.exists()) {
-            String header = DEFAULT_BAR_HEADER;
-            try (BufferedReader reader = Files.newBufferedReader(path)) {
-                String line;
-                int lineNumber = 0;
-                while ((line = reader.readLine()) != null) {
-                    if (lineNumber == 0) {
-                        header = line;
-                        String[] fields = header.split(",");
-                        for (int i = 0; i < fields.length; i++) {
-                            fieldLoc.put(fields[i], i);
-                        }
-                    } else {
-                        String[] values = line.split(",");
-                        Bar bar = new Bar();
-                        bar.setTime(TimeUtils.parseDateTime(values[fieldLoc.get("time")]));
-                        bar.setOpen(Double.parseDouble(values[fieldLoc.get("open")]));
-                        bar.setHigh(Double.parseDouble(values[fieldLoc.get("high")]));
-                        bar.setLow(Double.parseDouble(values[fieldLoc.get("low")]));
-                        bar.setClose(Double.parseDouble(values[fieldLoc.get("close")]));
-                        bar.setVolume((long)Double.parseDouble(values[fieldLoc.get("volume")]));
-                        bar.setOpenInterest((long)Double.parseDouble(values[fieldLoc.get("openInterest")]));
-                        bar.setSymbol(SymbolUtils.symbol(localSymbol));
-                        bar.setExchange(Exchange.valueOf(SymbolUtils.exchange(localSymbol)));
-                        bar.setInterval(Interval.DAY);
-                        bars.add(bar);
+        String header = DEFAULT_BAR_HEADER;
+        try (BufferedReader reader = Files.newBufferedReader(path)) {
+            String line;
+            int lineNumber = 0;
+            while ((line = reader.readLine()) != null) {
+                if (lineNumber == 0) {
+                    header = line;
+                    String[] fields = header.split(",");
+                    for (int i = 0; i < fields.length; i++) {
+                        fieldLoc.put(fields[i], i);
                     }
-                    lineNumber++;
+                } else {
+                    String[] values = line.split(",");
+                    Bar bar = new Bar();
+                    bar.setTime(TimeUtils.parseDateTime(values[fieldLoc.get("time")]));
+                    bar.setOpen(Double.parseDouble(values[fieldLoc.get("open")]));
+                    bar.setHigh(Double.parseDouble(values[fieldLoc.get("high")]));
+                    bar.setLow(Double.parseDouble(values[fieldLoc.get("low")]));
+                    bar.setClose(Double.parseDouble(values[fieldLoc.get("close")]));
+                    bar.setVolume((long) Double.parseDouble(values[fieldLoc.get("volume")]));
+                    bar.setOpenInterest((long) Double.parseDouble(values[fieldLoc.get("openInterest")]));
+                    bar.setSymbol(SymbolUtils.symbol(localSymbol));
+                    bar.setExchange(Exchange.valueOf(SymbolUtils.exchange(localSymbol)));
+                    bar.setInterval(Interval.DAY);
+                    bars.add(bar);
                 }
-            } catch (IOException e) {
-                log.error("update day bar error: {}", filePath, e);
+                lineNumber++;
             }
-        } else {
-            throw new RuntimeException("File does not exist");
+        } catch (Exception e) {
+            log.error("update day bar error: {}", filePath, e);
         }
         return bars;
     }
@@ -73,6 +74,9 @@ public class FileUtils {
         Map<String,List<Bar>> result = Maps.newHashMap();
         for (String filePath : filePaths) {
             List<Bar> bars = load(filePath);
+            if(CollectionUtils.isEmpty(bars)){
+                continue;
+            }
             String fileName = new File(filePath).getName();
             int dotIndex = fileName.lastIndexOf('.');
             String localSymbol = fileName;
