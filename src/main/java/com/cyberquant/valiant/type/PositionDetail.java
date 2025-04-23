@@ -14,7 +14,7 @@ public class PositionDetail {
 
     private Exchange exchange;
 
-    private Direction direction;
+    private PositionType positionType;
 
     /**
      * 开仓手数

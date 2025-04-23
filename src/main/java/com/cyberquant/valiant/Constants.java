@@ -42,6 +42,12 @@ public class Constants {
         DIRECTION_TYPE_MAP.put(THOST_FTDC_D_Sell, Direction.SELL);
     }
 
+    public static final Map<String, PositionType> POSITION_TYPE_MAP = new HashMap<>();
+    static {
+        POSITION_TYPE_MAP.put(THOST_FTDC_PD_Long, PositionType.LONG);
+        POSITION_TYPE_MAP.put(THOST_FTDC_PD_Short, PositionType.SHORT);
+    }
+
     public static final Map<String, Offset> OFFSET_TYPE_MAP = new HashMap<>();
     static {
         OFFSET_TYPE_MAP.put(THOST_FTDC_OF_Open, Offset.OPEN);

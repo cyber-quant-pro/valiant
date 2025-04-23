@@ -279,6 +279,12 @@ public class App implements LifeCycle{
         List<Bar> bars = barMapByDate.get(dates.getLast());
         for (Position p : positions) {
             Bar lastBar = bars.stream().filter(b->b.getSymbol().equals(p.getSymbol())).findFirst().orElse(null);
+
+            if(lastBar == null) {
+                log.error("{} lastBar is null, cannot close position {}", p.getSymbol(), p);
+                return;
+            }
+
             String localSymbol = localSymbol(p.getSymbol(),p.getExchange().name());
             App.instance().action().close(localSymbol,lastBar.getClose());
         }

@@ -7,7 +7,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-import static com.cyberquant.valiant.Constants.DIRECTION_TYPE_MAP;
+import static com.cyberquant.valiant.Constants.POSITION_TYPE_MAP;
 
 @Data
 @AllArgsConstructor
@@ -19,7 +19,7 @@ public class Position {
 
     private Exchange exchange;
 
-    private Direction direction;
+    private PositionType positionType;
 
     /**
      * 当前该合约方向的总持仓，随着客户开仓平仓而变动
@@ -52,7 +52,7 @@ public class Position {
     public Position(JSONObject data){
         symbol = data.getString("instrumentID");
         exchange = Exchange.valueOf(data.getString("exchangeID"));
-        direction = DIRECTION_TYPE_MAP.get(data.getString("posiDirection"));
+        positionType = POSITION_TYPE_MAP.get(data.getString("posiDirection"));
         volume = data.getInteger("position");
         tdVolume = data.getInteger("todayPosition");
         ydVolume = data.getLong("ydPosition");

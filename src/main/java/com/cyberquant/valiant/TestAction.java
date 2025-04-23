@@ -3,9 +3,7 @@ package com.cyberquant.valiant;
 import com.cyberquant.valiant.adapter.MdApi;
 import com.cyberquant.valiant.adapter.TdApi;
 import com.cyberquant.valiant.type.*;
-import com.cyberquant.valiant.utils.SymbolUtils;
 import com.cyberquant.valiant.utils.TestUtils;
-import com.cyberquant.valiant.utils.TimeUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -71,12 +69,12 @@ public class TestAction extends Action {
             return;
         }
 
-        long buyVolume = queryPosition(localSymbol).stream()
-                .filter(p -> p.getDirection() == Direction.BUY)
+        long shortVolume = queryPosition(localSymbol).stream()
+                .filter(p -> p.getPositionType() == PositionType.SHORT)
                 .mapToLong(Position::getVolume)
                 .sum();
-        if (buyVolume < volume) {
-            throw new IllegalArgumentException("no buy volume to close");
+        if (shortVolume < volume) {
+            throw new IllegalArgumentException("no enough short position to close");
         }
         createTrade(localSymbol, price, volume, Direction.BUY, Offset.CLOSE);
         log.info("buyClose:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
@@ -98,12 +96,12 @@ public class TestAction extends Action {
             log.info("sellClose:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this sellClose", App.instance().tradingDay(), localSymbol, price, volume);
             return;
         }
-        long sellVolume = queryPosition(localSymbol).stream()
-                .filter(p -> p.getDirection() == Direction.SELL)
+        long longVolume = queryPosition(localSymbol).stream()
+                .filter(p -> p.getPositionType() == PositionType.LONG)
                 .mapToLong(Position::getVolume)
                 .sum();
-        if (sellVolume < volume) {
-            throw new IllegalArgumentException("no sell volume to close");
+        if (longVolume < volume) {
+            throw new IllegalArgumentException("no enough long position to close");
         }
         createTrade(localSymbol, price, volume, Direction.SELL, Offset.CLOSE);
         log.info("sellClose:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
@@ -142,46 +140,46 @@ public class TestAction extends Action {
         if(CollectionUtils.isEmpty(trades)) return new ArrayList<>();
 
         trades.sort(Comparator.comparing(Trade::getTime));
-        long buyVolume = 0;
-        long sellVolume = 0;
-        double buyMoney = 0;
-        double sellMoney = 0;
+        long longVolume = 0;//多头仓位手数
+        long shortVolume = 0;//空头仓位手数
+        double longMoney = 0;//多头仓位总价，用于计算现有均价
+        double shortMoney = 0;//空头仓位总价，用于计算现有均价
         for (Trade trade : trades) {
             if (trade.getDirection() == Direction.BUY) {
                 if (trade.getOffset() == Offset.OPEN) {
-                    buyVolume += trade.getVolume();
-                    buyMoney += trade.getPrice() * trade.getVolume();
+                    longVolume += trade.getVolume();
+                    longMoney += trade.getPrice() * trade.getVolume();
                 } else {
-                    buyVolume -= trade.getVolume();
-                    buyMoney -= trade.getPrice() * trade.getVolume();
+                    shortVolume -= trade.getVolume();
+                    shortMoney -= trade.getPrice() * trade.getVolume();
                 }
             } else {
                 if (trade.getOffset() == Offset.OPEN) {
-                    sellVolume += trade.getVolume();
-                    sellMoney += trade.getPrice() * trade.getVolume();
+                    shortVolume += trade.getVolume();
+                    shortMoney += trade.getPrice() * trade.getVolume();
                 } else {
-                    sellVolume -= trade.getVolume();
-                    sellMoney -= trade.getPrice() * trade.getVolume();
+                    longVolume -= trade.getVolume();
+                    longMoney -= trade.getPrice() * trade.getVolume();
                 }
             }
         }
         List<Position> positions = new ArrayList<>();
-        if(buyVolume > 0) {
+        if(longVolume > 0) {
             Position position = new Position();
-            position.setSymbol(trades.get(0).getSymbol());
-            position.setExchange(trades.get(0).getExchange());
-            position.setDirection(Direction.BUY);
-            position.setVolume(buyVolume);
-            position.setPrice(buyMoney / buyVolume);
+            position.setSymbol(trades.getFirst().getSymbol());
+            position.setExchange(trades.getFirst().getExchange());
+            position.setPositionType(PositionType.LONG);
+            position.setVolume(longVolume);
+            position.setPrice(longMoney / longVolume);
             positions.add(position);
         }
-        if(sellVolume > 0) {
+        if(shortVolume > 0) {
             Position position = new Position();
-            position.setSymbol(trades.get(0).getSymbol());
-            position.setExchange(trades.get(0).getExchange());
-            position.setDirection(Direction.SELL);
-            position.setVolume(sellVolume);
-            position.setPrice(sellMoney / sellVolume);
+            position.setSymbol(trades.getFirst().getSymbol());
+            position.setExchange(trades.getFirst().getExchange());
+            position.setPositionType(PositionType.SHORT);
+            position.setVolume(shortVolume);
+            position.setPrice(shortMoney / shortVolume);
             positions.add(position);
         }
         return positions;
@@ -248,6 +246,7 @@ public class TestAction extends Action {
             double marginUsed = 0.0;
 
             List<PositionDetail> positionDetails = new ArrayList<>();
+            trades.sort(Comparator.comparing(Trade::getTime));
 
             for(Trade trade : trades) {
                 String symbol = trade.getSymbol();
@@ -265,17 +264,19 @@ public class TestAction extends Action {
                     //开仓占用保证金
                     marginUsed += price * volume * size * marginRatio;
                     //增加一笔持仓明细
-                    positionDetails.add(new PositionDetail(symbol, exchange, direction, volume, price, 0));
+                    PositionType positionType = direction == Direction.BUY ? PositionType.LONG : PositionType.SHORT;
+                    positionDetails.add(new PositionDetail(symbol, exchange, positionType, volume, price, 0));
                 } else {
                     // 平仓：释放保证金，更新盈亏
                     long needRelease = volume;
+                    PositionType needClosedPositionType = direction == Direction.BUY ? PositionType.SHORT : PositionType.LONG;
                     for (PositionDetail detail : positionDetails) {
 
-                        if(needRelease==0){
+                        if (needRelease == 0) {
                             break;
                         }
 
-                        if (detail.getSymbol().equals(symbol) && detail.getDirection().equals(direction)) {
+                        if (detail.getSymbol().equals(symbol) && detail.getPositionType().equals(needClosedPositionType)) {
                             long canReleased = detail.getVolume() - detail.getCloseVolume();
                             if (canReleased > 0) {
 
@@ -288,7 +289,7 @@ public class TestAction extends Action {
                                 marginUsed -= detail.getPrice() * released * size * marginRatio;
 
                                 //计算盈亏
-                                double priceDiff = direction == Direction.BUY ? (price - detail.getPrice()) : (detail.getPrice() - price);
+                                double priceDiff = detail.getPositionType() == PositionType.LONG ? (price - detail.getPrice()) : (detail.getPrice() - price);
                                 double profit = priceDiff * released * size;
                                 balance += profit;
                             }

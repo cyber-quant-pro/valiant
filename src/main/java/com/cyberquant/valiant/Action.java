@@ -1,7 +1,6 @@
 package com.cyberquant.valiant;
 
 import com.alibaba.fastjson2.JSON;
-import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.adapter.MdApi;
 import com.cyberquant.valiant.adapter.TdApi;
@@ -9,7 +8,6 @@ import com.cyberquant.valiant.type.*;
 import com.google.common.collect.Lists;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
-import org.checkerframework.checker.units.qual.A;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -78,7 +76,7 @@ public class Action {
     }
 
     /**
-     * 买开
+     * 买入开仓
      *
      * @param localSymbol 合约
      * @param price       价格
@@ -94,26 +92,19 @@ public class Action {
         log.info("buyOpen:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
     }
 
-
     /**
-     * 买平
+     * 开多头仓位，看涨。等价于buyOpen
      *
      * @param localSymbol 合约
      * @param price       价格
      * @param volume      手数
      */
-    public void buyClose(String localSymbol, double price, int volume) {
-        if (volume <= 0) {
-            log.info("buyClose:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this buyClose", App.instance().tradingDay(), localSymbol, price, volume);
-            return;
-        }
-        this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), true, price, volume, false);
-        log.info("buyClose:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
+    public void openLong(String localSymbol, double price, int volume) {
+        buyOpen(localSymbol, price, volume);
     }
 
-
     /**
-     * 卖开
+     * 卖出开仓
      *
      * @param localSymbol 合约
      * @param price       价格
@@ -128,9 +119,47 @@ public class Action {
         log.info("sellOpen:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
     }
 
+    /**
+     * 开空头仓位，等价于sellOpen
+     *
+     * @param localSymbol 合约
+     * @param price       价格
+     * @param volume      手数
+     */
+    public void openShort(String localSymbol, double price, int volume) {
+        sellOpen(localSymbol, price, volume);
+    }
 
     /**
-     * 卖平
+     * 买入平仓
+     *
+     * @param localSymbol 合约
+     * @param price       价格
+     * @param volume      手数
+     */
+    public void buyClose(String localSymbol, double price, int volume) {
+        if (volume <= 0) {
+            log.info("buyClose:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this buyClose", App.instance().tradingDay(), localSymbol, price, volume);
+            return;
+        }
+        this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), true, price, volume, false);
+        log.info("buyClose:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
+    }
+
+    /**
+     * 平掉持有的空头仓位，等价于买入平仓
+     *
+     * @param localSymbol 合约
+     * @param price       价格
+     * @param volume      手数
+     */
+    public void closeShort(String localSymbol, double price, int volume) {
+        buyClose(localSymbol, price, volume);
+    }
+
+
+    /**
+     * 卖出平仓
      *
      * @param localSymbol 合约
      * @param price       价格
@@ -146,6 +175,18 @@ public class Action {
     }
 
     /**
+     * 平掉持有的多头仓位，等价于卖出平仓
+     *
+     * @param localSymbol 合约
+     * @param price       价格
+     * @param volume      手数
+     */
+    public void closeLong(String localSymbol, double price, int volume) {
+        sellClose(localSymbol, price, volume);
+    }
+
+
+    /**
      * 平仓
      * 即平掉当前合约的所有仓位
      *
@@ -154,20 +195,21 @@ public class Action {
      */
     public void close(String localSymbol, double price) {
         List<Position> positions = queryPosition(localSymbol);
-        int sellVolume = 0;
-        int buyVolume = 0;
+
+        int longVolume = 0;
+        int shortVolume = 0;
         for (Position position : positions) {
-            if (Direction.BUY.equals(position.getDirection())) {
-                buyVolume += position.getVolume();
+            if (PositionType.LONG.equals(position.getPositionType())) {
+                longVolume += position.getVolume();
             } else {
-                sellVolume += position.getVolume();
+                shortVolume += position.getVolume();
             }
         }
-        if (buyVolume != 0) {
-            buyClose(localSymbol, price, buyVolume);
+        if (longVolume != 0) {
+            closeLong(localSymbol, price, longVolume);
         }
-        if (sellVolume != 0) {
-            sellClose(localSymbol, price, sellVolume);
+        if (shortVolume != 0) {
+            closeShort(localSymbol, price, shortVolume);
         }
         log.info("close:tradingDay={},localSymbol={},price={}", App.instance().tradingDay(), localSymbol, price);
     }
@@ -182,19 +224,19 @@ public class Action {
      * @param price       买开的价格
      * @param volume      手数
      */
-    public void buySwitch(String localSymbol, double price, int volume) {
+    public void switchLong(String localSymbol, double price, int volume) {
         List<Position> positions = queryPosition(localSymbol);
-        int sellVolume = 0;
+        int shortVolume = 0;
         for (Position position : positions) {
-            if (Direction.SELL.equals(position.getDirection())) {
-                sellVolume += position.getVolume();
+            if (PositionType.SHORT.equals(position.getPositionType())) {
+                shortVolume += position.getVolume();
             }
         }
-        if (sellVolume != 0) {
-            sellClose(localSymbol, price, sellVolume);
+        if (shortVolume != 0) {
+            closeShort(localSymbol, price, shortVolume);
         }
-        buyOpen(localSymbol, price, volume);
-        log.info("buySwitch:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
+        openLong(localSymbol, price, volume);
+        log.info("switchLong:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
     }
 
     /**
@@ -206,19 +248,19 @@ public class Action {
      * @param price       价格
      * @param volume      手数
      */
-    public void sellSwitch(String localSymbol, double price, int volume) {
+    public void switchShort(String localSymbol, double price, int volume) {
         List<Position> positions = queryPosition(localSymbol);
-        int buyVolume = 0;
+        int longVolume = 0;
         for (Position position : positions) {
-            if (Direction.BUY.equals(position.getDirection())) {
-                buyVolume += position.getVolume();
+            if (PositionType.LONG.equals(position.getPositionType())) {
+                longVolume += position.getVolume();
             }
         }
-        if (buyVolume != 0) {
-            buyClose(localSymbol, price, buyVolume);
+        if (longVolume != 0) {
+            closeLong(localSymbol, price, longVolume);
         }
-        sellOpen(localSymbol, price, volume);
-        log.info("sellSwitch:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
+        openShort(localSymbol, price, volume);
+        log.info("switchShort:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
     }
 
 
