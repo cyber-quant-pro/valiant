@@ -34,6 +34,8 @@ import static com.cyberquant.valiant.utils.SymbolUtils.product;
 @Slf4j
 public class Dispatcher implements LifeCycle {
 
+    private boolean init = false;
+
     private final List<Strategy> strategyList;
 
     private final Map<String/*symbol*/, List<Ticket>> ticketMap = new ConcurrentHashMap<>();
@@ -55,6 +57,9 @@ public class Dispatcher implements LifeCycle {
 
     @Subscribe
     public void onTicket(Ticket ticket) {
+        if (!init) {
+            return;
+        }
 
         LocalTime now = LocalTime.now();
         LocalTime ticketTime = ticket.getTime().toLocalTime();
@@ -355,6 +360,9 @@ public class Dispatcher implements LifeCycle {
 
     @Override
     public void init() {
+        if (init) {
+            return;
+        }
 
         //创建mBar的文件夹
         File mBarDir = new File(mBarPath);
@@ -378,7 +386,9 @@ public class Dispatcher implements LifeCycle {
         LocalDateTime todayAt3PM = LocalDateTime.now().withHour(15).withMinute(0).withSecond(10).withNano(0);
         timer.scheduleAtFixedRate(dBarTask(), TimeUtils.of(todayAt3PM), 1000 * 60 * 60 * 24);
 
+        this.init = true;
         log.info("Dispatcher init success");
+
     }
 
     private ExecutorService initIoExecutor() {

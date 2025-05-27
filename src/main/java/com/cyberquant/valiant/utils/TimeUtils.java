@@ -47,10 +47,12 @@ public class TimeUtils {
     }
 
     public static LocalDateTime parseDateEvenNull(String yyyyMMdd) {
+        if(StringUtils.isBlank(yyyyMMdd)) {
+            return null;
+        }
         try {
             return parseDate(yyyyMMdd);
         } catch (Exception e) {
-            log.error("parseDateEvenNull error,param:{},error:{}", yyyyMMdd, e.getMessage());
             return null;
         }
     }
@@ -63,10 +65,12 @@ public class TimeUtils {
 
 
     public static LocalDateTime parseDateTimeEvenNull(String dateTimeStr) {
+        if(StringUtils.isBlank(dateTimeStr)) {
+            return null;
+        }
         try{
             return parseDateTime(dateTimeStr);
         }catch(Exception e){
-            log.error("parseDateTimeEvenNull error,param:{},error:{}", dateTimeStr, e.getMessage());
             return null;
         }
     }

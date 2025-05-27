@@ -32,8 +32,6 @@ public class TdApi implements LifeCycle {
 
     private final JSONObject connectInfo;
 
-    private EventBus tdEventBus;
-
     public TdApi(App app) {
         this.app = app;
         this.connectInfo = app.config().getJSONObject("connectInfo");
@@ -55,7 +53,7 @@ public class TdApi implements LifeCycle {
     @SneakyThrows
     public void init() {
 
-        //目前使用的jctp已经默认加载了动态链接库，但是必须要有种方法，能够强制替换这个库，使用对应的库
+        //目前使用的ctp4j已经默认加载了动态链接库，但是必须要有种方法，能够强制替换这个库，使用对应的库
         Optional<String> tdLibPath = Optional.ofNullable(app.config().getJSONObject("connectInfo")).map(c -> c.getString("tdLibPath"));
         tdLibPath.ifPresent(System::load);
 

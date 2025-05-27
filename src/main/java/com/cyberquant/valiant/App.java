@@ -126,6 +126,7 @@ public class App implements LifeCycle{
         if (StringUtils.equals(pattern, "real")) {
             initCtp();
             initStrategy();
+            mdApi.startDispatch();
             initWebServer();
         } else if (StringUtils.equals(pattern, "test")) {
             //1.数据初始化

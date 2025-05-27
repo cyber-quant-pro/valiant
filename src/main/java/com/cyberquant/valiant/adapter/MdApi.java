@@ -14,6 +14,7 @@ import com.google.common.eventbus.EventBus;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.collections4.CollectionUtils;
 
 import java.util.List;
 import java.util.Optional;
@@ -69,18 +70,13 @@ public class MdApi implements LifeCycle {
     @Override
     public void init() {
 
-        //目前使用的jctp已经默认加载了动态链接库，但是必须要有种方法，能够强制替换这个库，使用对应的库
+        //目前使用的ctp4j已经默认加载了动态链接库，但是必须要有种方法，能够强制替换这个库，使用对应的库
         Optional<String> mdLibPath = Optional.ofNullable(app.config().getJSONObject("connectInfo"))
                 .map(c->c.getString("mdLibPath"));
         mdLibPath.ifPresent(System::load);
 
         dispatchExecutor = initDispatchExecutor();
         mdEventBus = new AsyncEventBus("md",dispatchExecutor);
-
-        dispatcher = new Dispatcher(app.strategyList());
-        dispatcher.init();
-
-        mdEventBus.register(dispatcher);
 
         api = CThostFtdcMdApi.CreateFtdcMdApi();
         spi = new CtpTicketCallback(api);
@@ -103,6 +99,15 @@ public class MdApi implements LifeCycle {
 
         log.info("maApi init success");
 
+    }
+
+    /**
+     * 开始分发行情
+     */
+    public void startDispatch(){
+        dispatcher = new Dispatcher(app.strategyList());
+        dispatcher.init();
+        mdEventBus.register(dispatcher);
     }
 
     private ExecutorService initDispatchExecutor() {
@@ -149,23 +154,34 @@ public class MdApi implements LifeCycle {
 
     @SneakyThrows
     public CompletableFuture<Void> subscribe(List<String> symbols) {
-        //行情订阅类的不需要requestId，为了保持编程模型统一，所以固定是一个特定值
-        return run(reqId -> {
-            List<List<String>> splits = Lists.partition(symbols, 200);
-            for (List<String> split : splits) {
-                int result = this.api.SubscribeMarketData(split.toArray(new String[0]),symbols.size());
-                if (result != 0) {
-                    log.error("subscribe failed, result={}", result);
-                    throw new RuntimeException("Subscribe failed");
-                }
-                try {
-                    Thread.sleep(500);
-                } catch (InterruptedException e) {
-                    throw new RuntimeException(e);
-                }
+
+        if (CollectionUtils.isEmpty(symbols)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        CompletableFuture<Void> f = CompletableFuture.completedFuture(null);
+
+        List<List<String>> splits = Lists.partition(symbols, 20);
+        for (List<String> split : splits) {
+            f = f.thenRun(() -> subscribeNow(split));
+        }
+        return f;
+    }
+
+    @SneakyThrows
+    private void subscribeNow(List<String> symbols) {
+        run(reqId -> {
+            int result = this.api.SubscribeMarketData(symbols.toArray(new String[0]), symbols.size());
+            if (result != 0) {
+                log.error("subscribe failed, result={}", result);
+                throw new RuntimeException("subscribe failed");
+            }
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                throw new RuntimeException(e);
             }
             return 0;
-        }, SUBSCRIBE_REQ_ID);
+        }, SUBSCRIBE_REQ_ID).get();
     }
 
     public CompletableFuture<Void> subscribe(String symbol) {
@@ -204,7 +220,6 @@ public class MdApi implements LifeCycle {
         @Override
         public void OnRspSubMarketData(CThostFtdcSpecificInstrumentField pSpecificInstrument, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
             //因为行情订阅不需要传入requestId，所以nRequestID一直返回的是0，所以需要特殊处理一下
-            log.info("OnRspSubMarketData pSpecificInstrument:{},pRspInfo:{},nRequestID:{},bIsLast:{}", JSON.toJSONString(pSpecificInstrument), JSON.toJSONString(pRspInfo), nRequestID,bIsLast);
             handleResponse(pSpecificInstrument, pRspInfo, SUBSCRIBE_REQ_ID, bIsLast);
         }
 
@@ -215,7 +230,6 @@ public class MdApi implements LifeCycle {
 
         @Override
         public void OnRspUnSubMarketData(CThostFtdcSpecificInstrumentField pSpecificInstrument, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.info("OnRspUnSubMarketData pSpecificInstrument:{},pRspInfo:{},nRequestID:{}", JSON.toJSONString(pSpecificInstrument), JSON.toJSONString(pRspInfo), nRequestID);
             handleResponse(pSpecificInstrument, pRspInfo, UNSUBSCRIBE_REQ_ID, bIsLast);
         }
 
