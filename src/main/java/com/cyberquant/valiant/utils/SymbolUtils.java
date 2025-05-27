@@ -57,10 +57,4 @@ public class SymbolUtils {
         SYMBOL_EXCHANGE_MAPPING.put(symbol, exchange);
     }
 
-    public static void main(String[] args) {
-        System.out.println(product("rb2505"));
-        System.out.println(month("rb2505"));
-        System.out.println(product("PF512"));
-        System.out.println(month("PF512"));
-    }
 }

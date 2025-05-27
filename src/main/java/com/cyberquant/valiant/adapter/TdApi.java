@@ -3,6 +3,7 @@ package com.cyberquant.valiant.adapter;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import com.cyberquant.gallant.*;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.type.Contract;
@@ -11,7 +12,6 @@ import com.cyberquant.valiant.utils.SymbolUtils;
 import com.google.common.eventbus.EventBus;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
-import org.rationalityfrontline.jctp.*;
 
 import java.util.List;
 import java.util.Optional;
@@ -128,7 +128,6 @@ public class TdApi implements LifeCycle {
         req.setBrokerID(connectInfo.getString("brokerId"));
         req.setAuthCode(connectInfo.getString("authCode"));
         req.setAppID(connectInfo.getString("appId"));
-        System.out.println(connectInfo.getString("appId"));
         req.setUserProductInfo(connectInfo.getString("productInfo"));
         log.debug("authenticate req:{}", JSON.toJSONString(req));
         return run(requestId -> api.ReqAuthenticate(req, requestId), RequestUtils.nextId());
@@ -169,23 +168,23 @@ public class TdApi implements LifeCycle {
         orderField.setInstrumentID(instrumentID);
         orderField.setExchangeID(exchangeId);
 
-        orderField.setDirection(direction ? jctpConstants.THOST_FTDC_D_Buy : jctpConstants.THOST_FTDC_D_Sell);
+        orderField.setDirection(direction ? ctp4jConstants.THOST_FTDC_D_Buy : ctp4jConstants.THOST_FTDC_D_Sell);
 
         orderField.setVolumeTotalOriginal(volume);
 
-        orderField.setCombOffsetFlag(open?String.valueOf(jctpConstants.THOST_FTDC_OF_Open):String.valueOf(jctpConstants.THOST_FTDC_OF_Close));
+        orderField.setCombOffsetFlag(open?String.valueOf(ctp4jConstants.THOST_FTDC_OF_Open):String.valueOf(ctp4jConstants.THOST_FTDC_OF_Close));
 
         orderField.setIsAutoSuspend(0);
         orderField.setUserForceClose(0);
         orderField.setIsSwapOrder(0);
         orderField.setStopPrice(0);
 
-        orderField.setCombHedgeFlag(Character.toString(jctpConstants.THOST_FTDC_HF_Speculation));
-        orderField.setOrderPriceType(jctpConstants.THOST_FTDC_OPT_AnyPrice);
-        orderField.setTimeCondition(jctpConstants.THOST_FTDC_TC_GFD);
-        orderField.setVolumeCondition(jctpConstants.THOST_FTDC_VC_AV);
-        orderField.setContingentCondition(jctpConstants.THOST_FTDC_CC_Immediately);
-        orderField.setForceCloseReason(jctpConstants.THOST_FTDC_FCC_NotForceClose);
+        orderField.setCombHedgeFlag(Character.toString(ctp4jConstants.THOST_FTDC_HF_Speculation));
+        orderField.setOrderPriceType(ctp4jConstants.THOST_FTDC_OPT_AnyPrice);
+        orderField.setTimeCondition(ctp4jConstants.THOST_FTDC_TC_GFD);
+        orderField.setVolumeCondition(ctp4jConstants.THOST_FTDC_VC_AV);
+        orderField.setContingentCondition(ctp4jConstants.THOST_FTDC_CC_Immediately);
+        orderField.setForceCloseReason(ctp4jConstants.THOST_FTDC_FCC_NotForceClose);
 
         int reqId = RequestUtils.nextId();
         orderField.setOrderRef(String.valueOf(reqId));
@@ -204,25 +203,25 @@ public class TdApi implements LifeCycle {
         orderField.setExchangeID(exchangeId);
         orderField.setInstrumentID(instrumentID);
 
-        orderField.setDirection(direction ? jctpConstants.THOST_FTDC_D_Buy : jctpConstants.THOST_FTDC_D_Sell);
+        orderField.setDirection(direction ? ctp4jConstants.THOST_FTDC_D_Buy : ctp4jConstants.THOST_FTDC_D_Sell);
 
         orderField.setLimitPrice(price);
 
         orderField.setVolumeTotalOriginal(volume);
 
-        orderField.setCombOffsetFlag(open ? String.valueOf(jctpConstants.THOST_FTDC_OF_Open) : String.valueOf(jctpConstants.THOST_FTDC_OF_Close));
+        orderField.setCombOffsetFlag(open ? String.valueOf(ctp4jConstants.THOST_FTDC_OF_Open) : String.valueOf(ctp4jConstants.THOST_FTDC_OF_Close));
 
         orderField.setIsAutoSuspend(0);
         orderField.setUserForceClose(0);
         orderField.setIsSwapOrder(0);
         orderField.setStopPrice(0);
 
-        orderField.setCombHedgeFlag(Character.toString(jctpConstants.THOST_FTDC_HF_Speculation));
-        orderField.setOrderPriceType(jctpConstants.THOST_FTDC_OPT_LimitPrice);
-        orderField.setTimeCondition(jctpConstants.THOST_FTDC_TC_GFD);
-        orderField.setVolumeCondition(jctpConstants.THOST_FTDC_VC_AV);
-        orderField.setContingentCondition(jctpConstants.THOST_FTDC_CC_Immediately);
-        orderField.setForceCloseReason(jctpConstants.THOST_FTDC_FCC_NotForceClose);
+        orderField.setCombHedgeFlag(Character.toString(ctp4jConstants.THOST_FTDC_HF_Speculation));
+        orderField.setOrderPriceType(ctp4jConstants.THOST_FTDC_OPT_LimitPrice);
+        orderField.setTimeCondition(ctp4jConstants.THOST_FTDC_TC_GFD);
+        orderField.setVolumeCondition(ctp4jConstants.THOST_FTDC_VC_AV);
+        orderField.setContingentCondition(ctp4jConstants.THOST_FTDC_CC_Immediately);
+        orderField.setForceCloseReason(ctp4jConstants.THOST_FTDC_FCC_NotForceClose);
 
         int reqId = RequestUtils.nextId();
         orderField.setOrderRef(String.valueOf(reqId));
@@ -237,7 +236,7 @@ public class TdApi implements LifeCycle {
         req.setOrderSysID(orderSysId);
         req.setExchangeID(exchangeId);
         req.setInstrumentID(instrumentId);
-        req.setActionFlag(jctpConstants.THOST_FTDC_AF_Delete);
+        req.setActionFlag(ctp4jConstants.THOST_FTDC_AF_Delete);
         req.setOrderActionRef(RequestUtils.nextId());
         return call(requestId -> api.ReqOrderAction(req, requestId), RequestUtils.nextId());
     }
@@ -252,7 +251,7 @@ public class TdApi implements LifeCycle {
         CThostFtdcQryExchangeMarginRateAdjustField req = new CThostFtdcQryExchangeMarginRateAdjustField();
         req.setBrokerID(connectInfo.getString("brokerId"));
         req.setInstrumentID(instrumentId);
-        req.setHedgeFlag(jctpConstants.THOST_FTDC_HF_Speculation);
+        req.setHedgeFlag(ctp4jConstants.THOST_FTDC_HF_Speculation);
         return call(requestId -> api.ReqQryExchangeMarginRateAdjust(req, requestId), RequestUtils.nextId());
     }
 

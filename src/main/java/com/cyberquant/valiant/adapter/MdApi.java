@@ -2,6 +2,7 @@ package com.cyberquant.valiant.adapter;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
+import com.cyberquant.gallant.*;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.tool.Dispatcher;
@@ -13,7 +14,6 @@ import com.google.common.eventbus.EventBus;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
-import org.rationalityfrontline.jctp.*;
 
 import java.util.List;
 import java.util.Optional;
@@ -153,7 +153,7 @@ public class MdApi implements LifeCycle {
         return run(reqId -> {
             List<List<String>> splits = Lists.partition(symbols, 200);
             for (List<String> split : splits) {
-                int result = this.api.SubscribeMarketData(split.toArray(new String[0]));
+                int result = this.api.SubscribeMarketData(split.toArray(new String[0]),symbols.size());
                 if (result != 0) {
                     log.error("subscribe failed, result={}", result);
                     throw new RuntimeException("Subscribe failed");
@@ -173,7 +173,7 @@ public class MdApi implements LifeCycle {
     }
 
     public CompletableFuture<Void> unsubscribe(List<String> symbols) {
-        return run(reqId->this.api.UnSubscribeMarketData(symbols.toArray(new String[0])),UNSUBSCRIBE_REQ_ID);
+        return run(reqId->this.api.UnSubscribeMarketData(symbols.toArray(new String[0]),symbols.size()),UNSUBSCRIBE_REQ_ID);
     }
 
     public CompletableFuture<Void> unsubscribe(String symbol) {

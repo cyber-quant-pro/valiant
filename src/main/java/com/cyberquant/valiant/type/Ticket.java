@@ -12,7 +12,6 @@ import java.time.LocalDateTime;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
-import org.rationalityfrontline.jctp.CThostFtdcDepthMarketDataField;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;

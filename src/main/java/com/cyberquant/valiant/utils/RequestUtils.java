@@ -2,9 +2,9 @@ package com.cyberquant.valiant.utils;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
+import com.cyberquant.gallant.CThostFtdcRspInfoField;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
-import org.rationalityfrontline.jctp.CThostFtdcRspInfoField;
 
 import java.util.HashMap;
 import java.util.Map;

@@ -1,34 +1,40 @@
 package com.cyberquant;
 
-import junit.framework.Test;
-import junit.framework.TestCase;
-import junit.framework.TestSuite;
+
+import com.alibaba.fastjson2.JSONObject;
+import com.cyberquant.valiant.App;
+import org.junit.Test;
 
 /**
  * Unit test for simple App.
  */
-public class AppTest extends TestCase {
-    /**
-     * Create the test case
-     *
-     * @param testName name of the test case
-     */
-    public AppTest(String testName) {
-        super(testName);
-    }
+public class AppTest  {
 
-    /**
-     * @return the suite of tests being tested
-     */
-    public static Test suite() {
-        return new TestSuite(AppTest.class);
-    }
+
 
     /**
      * Rigourous Test :-)
      */
+    @Test
     public void testApp() {
+        String config = "{\n" +
+                "  \"connectInfo\": {\n" +
+                "    \"userId\": \"225622\",\n" +
+                "    \"password\": \"ZAIjian04551*\",\n" +
+                "    \"brokerId\": \"9999\",\n" +
+                "    \"investorId\": \"225622\",\n" +
+                "    \"mdAddress\": \"tcp://180.168.146.187:10211\",\n" +
+                "    \"tdAddress\": \"tcp://180.168.146.187:10201\",\n" +
+                "    \"productInfo\": \"\",\n" +
+                "    \"appId\": \"simnow_client_test\",\n" +
+                "    \"authCode\": \"0000000000000000\"\n" +
+                "  },\n" +
+                "  \"interface\": \"ctp\",\n" +
+                "  \"useTd\": true,\n" +
+                "  \"preferCloseToday\": true\n" +
+                "}";
+        App app = App.useConfig("test",JSONObject.parseObject(config));
+        app.init();
 
-        assertTrue(true);
     }
 }

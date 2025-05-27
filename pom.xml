@@ -4,7 +4,7 @@
 
   <groupId>com.cyberquant</groupId>
   <artifactId>valiant</artifactId>
-  <version>1.1.38</version>
+  <version>1.1.40</version>
   <packaging>jar</packaging>
 
   <name>valiant</name>
@@ -15,14 +15,6 @@
   </properties>
 
   <dependencies>
-
-
-    <!-- https://mvnrepository.com/artifact/org.rationalityfrontline/jctp -->
-    <dependency>
-      <groupId>org.rationalityfrontline</groupId>
-      <artifactId>jctp</artifactId>
-      <version>6.7.8-1.0.5</version>
-    </dependency>
 
     <dependency>
       <groupId>com.google.guava</groupId>
@@ -64,7 +56,7 @@
     <dependency>
       <groupId>ch.qos.logback</groupId>
       <artifactId>logback-classic</artifactId>
-      <version>1.5.12</version>
+      <version>1.5.13</version>
     </dependency>
 
     <dependency>
@@ -85,11 +77,17 @@
       <version>5.4.0</version>
     </dependency>
 
+    <dependency>
+      <groupId>com.cyberquant</groupId>
+      <artifactId>gallant</artifactId>
+      <version>1.0.0</version>
+    </dependency>
+
 
     <dependency>
       <groupId>junit</groupId>
       <artifactId>junit</artifactId>
-      <version>3.8.1</version>
+      <version>4.13.2</version>
       <scope>test</scope>
     </dependency>
 
