@@ -438,6 +438,7 @@ public class Dispatcher implements LifeCycle {
 
         long openInterest = last.getOpenInterest();
         bar.setOpenInterest(openInterest);
+        //注意，因为这里计算的原因，尽量不要盘中启动。
         long volume = last.getVolume() - first.getPriVolume();
         bar.setVolume(volume);
         double high = first.getLastPrice();
