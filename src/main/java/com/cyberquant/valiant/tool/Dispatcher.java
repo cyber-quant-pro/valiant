@@ -195,6 +195,9 @@ public class Dispatcher implements LifeCycle {
 
                     //调用回调函数
                     for (Bar hBar : hBars) {
+                        if (hBar == null) {
+                            continue;
+                        }
                         for (Strategy strategy : strategyList) {
                             try {
                                 strategy.onBar(hBar);
@@ -268,6 +271,9 @@ public class Dispatcher implements LifeCycle {
                     //汇总计算
                     for (List<Bar> bars : barMap.values()) {
                         Bar dBar = buildBar(bars, Interval.DAY);
+                        if(dBar == null) {
+                            continue;
+                        }
                         for (Strategy strategy : strategyList) {
                             try {
                                 strategy.onBar(dBar);
@@ -341,6 +347,9 @@ public class Dispatcher implements LifeCycle {
                     //汇总计算
                     for (List<Bar> bars : barMap.values()) {
                         Bar tBar = buildBar(bars, Interval.TAIL);
+                        if (tBar == null) {
+                            continue;
+                        }
                         for (Strategy strategy : strategyList) {
                             try {
                                 strategy.onBar(tBar);
