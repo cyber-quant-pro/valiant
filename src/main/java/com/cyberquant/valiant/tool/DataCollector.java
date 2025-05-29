@@ -42,7 +42,7 @@ public class DataCollector implements Strategy {
         String symbol = bar.getSymbol(); // 获取合约代码
         String exchangeCode = bar.getExchange().name(); // 获取交易所名称
 
-        Path path = Paths.get(dBarPath, exchangeCode, product(symbol), localSymbol(symbol, exchangeCode) + ".csv");
+        Path path = Paths.get(dBarPath, localSymbol(symbol, exchangeCode) + ".csv");
         FileUtils.append(path.toString(),bar);
     }
 
