@@ -137,7 +137,7 @@ public class Dispatcher implements LifeCycle {
 
                             //将mBar回写到文件中
                             ioExecutor.submit(() -> {
-                                Path path = Paths.get(mBarPath, exchangeCode, product(symbol), TimeUtils.formatDate(endTime), localSymbol(symbol, exchangeCode) + ".csv");
+                                Path path = Paths.get(mBarPath,mBar.getTradingDay(), localSymbol(symbol, exchangeCode) + ".csv");
                                 FileUtils.append(path.toString(), mBar);
                             });
 
@@ -431,6 +431,7 @@ public class Dispatcher implements LifeCycle {
         bar.setInterval(Interval.MINUTE);
         Ticket first = tickets.getFirst();
         Ticket last = tickets.getLast();
+        bar.setTradingDay(first.getTradingDay());
         bar.setSymbol(first.getSymbol());
         bar.setExchange(first.getExchange());
         bar.setOpen(first.getLastPrice());
@@ -465,6 +466,7 @@ public class Dispatcher implements LifeCycle {
         bar.setInterval(interval);
         Bar first = bars.getFirst();
         Bar last = bars.getLast();
+        bar.setTradingDay(first.getTradingDay());
         bar.setSymbol(first.getSymbol());
         bar.setExchange(first.getExchange());
         bar.setOpen(first.getOpen());

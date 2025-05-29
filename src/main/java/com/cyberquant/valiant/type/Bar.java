@@ -28,6 +28,8 @@ public class Bar {
 
     private Interval interval;
 
+    private String tradingDay;
+
 
 
 

@@ -21,7 +21,7 @@ import java.util.Map;
 @Slf4j
 public class FileUtils {
 
-    private static final String DEFAULT_BAR_HEADER = "time,open,high,low,close,volume,openInterest"; // 默认表头
+    private static final String DEFAULT_BAR_HEADER = "tradingDay,time,open,high,low,close,volume,openInterest"; // 默认表头
 
 
     public static List<Bar> load(String filePath) {
@@ -56,6 +56,7 @@ public class FileUtils {
                     bar.setVolume((long) Double.parseDouble(values[fieldLoc.get("volume")]));
                     bar.setOpenInterest((long) Double.parseDouble(values[fieldLoc.get("openInterest")]));
                     bar.setSymbol(SymbolUtils.symbol(localSymbol));
+                    bar.setTradingDay(values[fieldLoc.get("tradingDay")]);
                     bar.setExchange(Exchange.valueOf(SymbolUtils.exchange(localSymbol)));
                     bar.setInterval(Interval.DAY);
                     bars.add(bar);
