@@ -48,6 +48,7 @@ public class FileUtils {
                 } else {
                     String[] values = line.split(",");
                     Bar bar = new Bar();
+                    bar.setTradingDay(values[fieldLoc.get("tradingDay")]);
                     bar.setTime(TimeUtils.parseDateTime(values[fieldLoc.get("time")]));
                     bar.setOpen(Double.parseDouble(values[fieldLoc.get("open")]));
                     bar.setHigh(Double.parseDouble(values[fieldLoc.get("high")]));
@@ -56,7 +57,6 @@ public class FileUtils {
                     bar.setVolume((long) Double.parseDouble(values[fieldLoc.get("volume")]));
                     bar.setOpenInterest((long) Double.parseDouble(values[fieldLoc.get("openInterest")]));
                     bar.setSymbol(SymbolUtils.symbol(localSymbol));
-                    bar.setTradingDay(values[fieldLoc.get("tradingDay")]);
                     bar.setExchange(Exchange.valueOf(SymbolUtils.exchange(localSymbol)));
                     bar.setInterval(Interval.DAY);
                     bars.add(bar);
@@ -153,6 +153,9 @@ public class FileUtils {
                 String field = entry.getKey();
                 int index = entry.getValue();
                 switch (field) {
+                    case "tradingDay":
+                        values[index] = bar.getTradingDay();
+                        break;
                     case "time":
                         values[index] = TimeUtils.formatDateTime(bar.getTime());
                         break;
@@ -227,6 +230,9 @@ public class FileUtils {
                     String field = entry.getKey();
                     int index = entry.getValue();
                     switch (field) {
+                        case "tradingDay":
+                            values[index] = bar.getTradingDay();
+                            break;
                         case "time":
                             values[index] = bar.getTime().toString();
                             break;
