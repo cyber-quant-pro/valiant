@@ -174,17 +174,17 @@ public class Dispatcher implements LifeCycle {
 
                     //这里通过-1小时，兼容隔夜的情况
                     LocalDateTime startTime = LocalDateTime.now().minusHours(1).withMinute(0).withSecond(0).withNano(0);
-                    String date = TimeUtils.formatDate(startTime);
+                    String tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
 
-                    //获取当天的分钟bar的所有路径
-                    List<String> datePath = filePath.stream().filter(f -> f.contains(date)).toList();
-                    if(CollectionUtils.isEmpty(datePath)) {
+                    //获取当前交易日的分钟bar的所有路径
+                    List<String> tradingDayPath = filePath.stream().filter(f -> f.contains(tradingDay)).toList();
+                    if(CollectionUtils.isEmpty(tradingDayPath)) {
                         return;
                     }
 
                     //加载数据构造hBar
                     List<Future<Bar>> futures = Lists.newLinkedList();
-                    for (String p : datePath) {
+                    for (String p : tradingDayPath) {
                         futures.add(ioExecutor.submit(() -> {
                             List<Bar> mBars = FileUtils.load(p);
                             List<Bar> bars = mBars.stream().filter(b -> b.getTime().getHour() == startTime.getHour()).toList();
@@ -217,6 +217,7 @@ public class Dispatcher implements LifeCycle {
 
     public TimerTask dBarTask() {
         return new TimerTask() {
+
             @Override
             public void run() {
                 try{
@@ -225,53 +226,27 @@ public class Dispatcher implements LifeCycle {
                         return;
                     }
 
-                    //因为存在夜盘，所以需要加载近两天的分钟Bar
-                    LocalDateTime now = LocalDateTime.now();
-                    LocalDateTime pre = now.minusDays(1);
-                    String nowDate = TimeUtils.formatDate(now);
-                    String preDate = TimeUtils.formatDate(pre);
+                    String tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
 
-                    Map<String/*symbol*/, List<Bar>> barMap = new ConcurrentHashMap<>();
-
-                    List<Future<?>> futures = Lists.newLinkedList();
-
-                    //先加载昨天的夜盘mBar数据
-                    List<String> datePath = filePath.stream().filter(f -> f.contains(preDate)).toList();
-                    if(CollectionUtils.isNotEmpty(datePath)) {
-                        for (String p : datePath) {
-                            futures.add(ioExecutor.submit(() -> {
-                                List<Bar> mBars = FileUtils.load(p);
-                                if(CollectionUtils.isEmpty(mBars)) {
-                                    return;
-                                }
-                                List<Bar> bars = mBars.stream().filter(b -> b.getTime().getHour() >= 21).toList();
-                                String symbol = mBars.getFirst().getSymbol();
-                                barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(bars);
-                            }));
-                        }
-                    }
-                    //在加载今天的mBar数据
-                    datePath = filePath.stream().filter(f -> f.contains(nowDate)).toList();
-                    if(CollectionUtils.isNotEmpty(datePath)) {
-                        for (String p : datePath) {
-                            futures.add(ioExecutor.submit(() -> {
-                                List<Bar> mBars = FileUtils.load(p);
-                                if(CollectionUtils.isEmpty(mBars)) {
-                                    return;
-                                }
-                                String symbol = mBars.getFirst().getSymbol();
-                                barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(mBars);
-                            }));
-                        }
+                    //获取当前交易日的分钟bar的所有路径
+                    List<String> tradingDayPath = filePath.stream().filter(f -> f.contains(tradingDay)).toList();
+                    if(CollectionUtils.isEmpty(tradingDayPath)) {
+                        return;
                     }
 
-                    //等待IO任务完成
-                    ThreadUtils.waitFinish(futures);
+                    //加载数据构造hBar
+                    List<Future<Bar>> futures = Lists.newLinkedList();
+                    for (String p : tradingDayPath) {
+                        futures.add(ioExecutor.submit(() -> {
+                            List<Bar> mBars = FileUtils.load(p);
+                            return buildBar(mBars, Interval.DAY);
+                        }));
+                    }
+                    List<Bar> dBars = ThreadUtils.waitResult(futures);
 
-                    //汇总计算
-                    for (List<Bar> bars : barMap.values()) {
-                        Bar dBar = buildBar(bars, Interval.DAY);
-                        if(dBar == null) {
+                    //调用回调函数
+                    for (Bar dBar : dBars) {
+                        if (dBar == null) {
                             continue;
                         }
                         for (Strategy strategy : strategyList) {
@@ -283,16 +258,18 @@ public class Dispatcher implements LifeCycle {
                             }
                         }
                     }
-                }catch (Throwable t) {
+                } catch (Throwable t) {
                     log.error("dBarTask error", t);
                 }
 
             }
         };
+
     }
 
     public TimerTask tBarTask() {
         return new TimerTask() {
+
             @Override
             public void run() {
                 try{
@@ -301,52 +278,26 @@ public class Dispatcher implements LifeCycle {
                         return;
                     }
 
-                    //因为存在夜盘，所以需要加载近两天的分钟Bar
-                    LocalDateTime now = LocalDateTime.now();
-                    LocalDateTime pre = now.minusDays(1);
-                    String nowDate = TimeUtils.formatDate(now);
-                    String preDate = TimeUtils.formatDate(pre);
+                    String tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
 
-                    Map<String/*symbol*/, List<Bar>> barMap = new ConcurrentHashMap<>();
-
-                    List<Future<?>> futures = Lists.newLinkedList();
-
-                    //先加载昨天的夜盘的mBar数据
-                    List<String> datePath = filePath.stream().filter(f -> f.contains(preDate)).toList();
-                    if(CollectionUtils.isNotEmpty(datePath)) {
-                        for (String p : datePath) {
-                            futures.add(ioExecutor.submit(() -> {
-                                List<Bar> mBars = FileUtils.load(p);
-                                if(CollectionUtils.isEmpty(mBars)) {
-                                    return;
-                                }
-                                List<Bar> bars = mBars.stream().filter(b -> b.getTime().getHour() >= 21).toList();
-                                String symbol = mBars.getFirst().getSymbol();
-                                barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(bars);
-                            }));
-                        }
-                    }
-                    //再加载今天的mBar数据
-                    datePath = filePath.stream().filter(f -> f.contains(nowDate)).toList();
-                    if(CollectionUtils.isNotEmpty(datePath)) {
-                        for (String p : datePath) {
-                            futures.add(ioExecutor.submit(() -> {
-                                List<Bar> mBars = FileUtils.load(p);
-                                if(CollectionUtils.isEmpty(mBars)) {
-                                    return;
-                                }
-                                String symbol = mBars.getFirst().getSymbol();
-                                barMap.computeIfAbsent(symbol, s -> new ArrayList<>()).addAll(mBars);
-                            }));
-                        }
+                    //获取当前交易日的分钟bar的所有路径
+                    List<String> tradingDayPath = filePath.stream().filter(f -> f.contains(tradingDay)).toList();
+                    if(CollectionUtils.isEmpty(tradingDayPath)) {
+                        return;
                     }
 
-                    //等待IO任务完成
-                    ThreadUtils.waitFinish(futures);
+                    //加载数据构造hBar
+                    List<Future<Bar>> futures = Lists.newLinkedList();
+                    for (String p : tradingDayPath) {
+                        futures.add(ioExecutor.submit(() -> {
+                            List<Bar> mBars = FileUtils.load(p);
+                            return buildBar(mBars, Interval.TAIL);
+                        }));
+                    }
+                    List<Bar> tBars = ThreadUtils.waitResult(futures);
 
-                    //汇总计算
-                    for (List<Bar> bars : barMap.values()) {
-                        Bar tBar = buildBar(bars, Interval.TAIL);
+                    //调用回调函数
+                    for (Bar tBar : tBars) {
                         if (tBar == null) {
                             continue;
                         }
@@ -359,12 +310,13 @@ public class Dispatcher implements LifeCycle {
                             }
                         }
                     }
-                }catch (Throwable t) {
+                } catch (Throwable t) {
                     log.error("tBarTask error", t);
                 }
 
             }
         };
+
     }
 
     @Override

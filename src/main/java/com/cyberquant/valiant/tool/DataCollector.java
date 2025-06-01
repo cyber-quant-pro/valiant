@@ -35,7 +35,7 @@ public class DataCollector implements Strategy {
     @Override
     public void onBar(Bar bar) {
 
-        if(bar.getInterval()!=Interval.DAY){
+        if (bar.getInterval() != Interval.DAY) {
             return;
         }
 
@@ -43,7 +43,7 @@ public class DataCollector implements Strategy {
         String exchangeCode = bar.getExchange().name(); // 获取交易所名称
 
         Path path = Paths.get(dBarPath, localSymbol(symbol, exchangeCode) + ".csv");
-        FileUtils.append(path.toString(),bar);
+        FileUtils.append(path.toString(), bar);
     }
 
     @Override

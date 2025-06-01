@@ -1,14 +1,29 @@
 package com.cyberquant.valiant;
 
 import com.cyberquant.valiant.type.*;
+import com.google.common.collect.Lists;
 
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.List;
 
 import static com.cyberquant.valiant.constants.Ctp.*;
 
 public class Constants {
+
+
+    public static final List<String> NULL_STRINGS = Lists.newArrayList();
+    static {
+        NULL_STRINGS.add("null");
+        NULL_STRINGS.add("NULL");
+        NULL_STRINGS.add("Null");
+        NULL_STRINGS.add("NA");
+    }
+
+    public static boolean nullStr(String str) {
+        return NULL_STRINGS.contains(str);
+    }
 
     public static final Map<String,Product> PRODUCT_CLASS_TYPE_MAP = new HashMap<>();
     static {

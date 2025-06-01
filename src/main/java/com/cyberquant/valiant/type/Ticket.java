@@ -3,7 +3,9 @@ package com.cyberquant.valiant.type;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
+import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.utils.SymbolUtils;
+import com.cyberquant.valiant.utils.TimeUtils;
 import lombok.*;
 
 import java.time.LocalDate;
@@ -225,6 +227,12 @@ public class Ticket {
 
 
             tradingDay = data.getString("tradingDay");
+
+            //郑商所夜盘的tradingDay为当日日期，需要处理成标准的交易日
+            if (exchange == Exchange.CZCE) {
+                tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
+            }
+
             symbol = data.getString("instrumentID");
 
             String exchangeId = data.getString("exchangeID");

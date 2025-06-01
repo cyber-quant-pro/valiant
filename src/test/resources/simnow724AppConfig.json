@@ -1,0 +1,17 @@
+{
+  "connectInfo": {
+    "userId": "225622",
+    "password": "ZAIjian04551*",
+    "brokerId": "9999",
+    "investorId": "225622",
+    "mdAddress": "tcp://180.168.146.187:10131",
+    "tdAddress": "tcp://180.168.146.187:10130",
+    "productInfo": "",
+    "appId": "simnow_client_test",
+    "authCode": "0000000000000000"
+  },
+  "historyDBarPath": "~/.valiant/data-collector/data/dBar",
+  "interface": "ctp",
+  "useTd": true,
+  "preferCloseToday": true
+}

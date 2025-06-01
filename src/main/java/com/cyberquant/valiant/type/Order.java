@@ -8,6 +8,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 
 import java.time.LocalDateTime;
 
@@ -72,9 +73,12 @@ public class Order {
             statusMsg = data.getString("statusMsg");
             traded = data.getLong("volumeTraded");
 
-            String gtdDate = data.getString("GTDDate");
-            time = TimeUtils.parseDateTime(gtdDate + " " + data.getString("insertTime"));
-            updateTime = TimeUtils.parseDateTime(gtdDate + " " + data.getString("updateTime"));
+            String insertDate = data.getString("insertDate");
+            time = TimeUtils.parseDateTime(insertDate + " " + data.getString("insertTime"));
+            //目前返回字段里面，没有updateDate,且因为现在报单最高可挂一个交易日，所以日期上二者必然相同
+            if (StringUtils.isNotBlank(data.getString("updateTime"))) {
+                updateTime = TimeUtils.parseDateTime(insertDate + " " + data.getString("updateTime"));
+            }
         }catch (Exception e){
             log.error("order error", e);
             log.error("order parse error,data:{},error:{}",data,e.getMessage());

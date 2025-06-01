@@ -1,9 +1,14 @@
 //package com.cyberquant;
 //
 //
+//import com.alibaba.fastjson2.JSON;
 //import com.alibaba.fastjson2.JSONObject;
 //import com.cyberquant.valiant.App;
+//import com.cyberquant.valiant.type.Order;
+//import com.cyberquant.valiant.type.Trade;
 //import org.junit.Test;
+//
+//import java.util.List;
 //
 ///**
 // * Unit test for simple App.
@@ -17,24 +22,11 @@
 //     */
 //    @Test
 //    public void testApp() {
-//        String config = "{\n" +
-//                "  \"connectInfo\": {\n" +
-//                "    \"userId\": \"225622\",\n" +
-//                "    \"password\": \"ZAIjian04551*\",\n" +
-//                "    \"brokerId\": \"9999\",\n" +
-//                "    \"investorId\": \"225622\",\n" +
-//                "    \"mdAddress\": \"tcp://180.168.146.187:10211\",\n" +
-//                "    \"tdAddress\": \"tcp://180.168.146.187:10201\",\n" +
-//                "    \"productInfo\": \"\",\n" +
-//                "    \"appId\": \"simnow_client_test\",\n" +
-//                "    \"authCode\": \"0000000000000000\"\n" +
-//                "  },\n" +
-//                "  \"interface\": \"ctp\",\n" +
-//                "  \"useTd\": true,\n" +
-//                "  \"preferCloseToday\": true\n" +
-//                "}";
-//        App app = App.useConfig("test",JSONObject.parseObject(config));
+//        JSONObject appConfig = JSON.parseObject(ClassLoader.getSystemResource("simnow724AppConfig.json"));
+//        App app = App.useConfig("tmp",appConfig);
 //        app.init();
+//
+//
 //
 //    }
 //}

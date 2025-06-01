@@ -1,10 +1,12 @@
 package com.cyberquant.valiant;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.adapter.MdApi;
 import com.cyberquant.valiant.adapter.TdApi;
 import com.cyberquant.valiant.type.*;
+import com.cyberquant.valiant.utils.TimeUtils;
 import com.google.common.collect.Lists;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -311,10 +313,16 @@ public class Action {
      */
     public List<Order> queryOrder(String localSymbol, LocalDateTime from, LocalDateTime to) {
         String res = justDoCall(this.tdApi.qryOrder(symbol(localSymbol), null, null));
-        if (StringUtils.isBlank(res)) {
+        if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return null;
         }
-        return JSON.parseArray(res).stream().map(o -> new Order((JSONObject) o)).toList();
+        Object o = JSON.parse(res);
+        if (o instanceof JSONArray) {
+            return ((JSONArray) o).stream().map(d -> new Order((JSONObject) d)).toList();
+        } else {
+            return Lists.newArrayList(new Order((JSONObject) o));
+        }
+
     }
 
     /**
@@ -326,11 +334,16 @@ public class Action {
      * @return 符合条件的成交信息
      */
     public List<Trade> queryTrade(String localSymbol, LocalDateTime from, LocalDateTime to) {
-        String res = justDoCall(this.tdApi.qryTrade(symbol(localSymbol), null, null));
-        if (StringUtils.isBlank(res)) {
+        String res = justDoCall(this.tdApi.qryTrade(symbol(localSymbol), TimeUtils.formatDate(from), TimeUtils.formatDate(to)));
+        if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return null;
         }
-        return JSON.parseArray(res).stream().map(o -> new Trade((JSONObject) o)).toList();
+        Object o = JSON.parse(res);
+        if (o instanceof JSONArray) {
+            return ((JSONArray) o).stream().map(d -> new Trade((JSONObject) d)).toList();
+        } else {
+            return Lists.newArrayList(new Trade((JSONObject) o));
+        }
     }
 
 
@@ -342,10 +355,15 @@ public class Action {
      */
     public List<Position> queryPosition(String localSymbol) {
         String res = justDoCall(this.tdApi.qryInvestorPosition(symbol(localSymbol)));
-        if (StringUtils.isBlank(res)) {
+        if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return null;
         }
-        return JSON.parseArray(res).stream().map(o -> new Position((JSONObject) o)).toList();
+        Object o = JSON.parse(res);
+        if (o instanceof JSONArray) {
+            return ((JSONArray) o).stream().map(d -> new Position((JSONObject) d)).toList();
+        } else {
+            return Lists.newArrayList(new Position((JSONObject) o));
+        }
     }
 
     public TdApi tdApi() {
