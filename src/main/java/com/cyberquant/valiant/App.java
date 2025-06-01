@@ -177,6 +177,10 @@ public class App implements LifeCycle{
                 tdApi.init();
             }
 
+            //初始化其他属性,如当前交易日最新的累计成交量
+
+
+
             log.info("ctp init success");
         } catch (Exception e) {
             //组件销毁

@@ -15,6 +15,7 @@ import com.google.common.eventbus.Subscribe;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.collections4.MapUtils;
 
 import java.io.File;
 import java.nio.file.Path;
@@ -40,7 +41,11 @@ public class Dispatcher implements LifeCycle {
 
     private final Map<String/*symbol*/, List<Ticket>> ticketMap = new ConcurrentHashMap<>();
 
+    //每次接收到行情时写入
     private final Map<String/*symbol*/,Ticket> lastTicketMap = new ConcurrentHashMap<>();
+
+    //服务初始化时写入
+    private final Map<String/*symbol*/,Long> lastVolumeMap = new ConcurrentHashMap<>();
 
     private final Map<String, Object> lockMap = new ConcurrentHashMap<>();
 
@@ -347,6 +352,10 @@ public class Dispatcher implements LifeCycle {
         LocalDateTime todayAt3PM = LocalDateTime.now().withHour(15).withMinute(0).withSecond(10).withNano(0);
         timer.scheduleAtFixedRate(dBarTask(), TimeUtils.of(todayAt3PM), 1000 * 60 * 60 * 24);
 
+
+        //加载当前交易日下最后一次的成交量
+        initLastVolumes();
+
         this.init = true;
         log.info("Dispatcher init success");
 
@@ -371,6 +380,11 @@ public class Dispatcher implements LifeCycle {
             ioExecutor.shutdown();
         }
 
+        ticketMap.clear();
+        lastTicketMap.clear();
+        lastVolumeMap.clear();
+        lockMap.clear();
+
         log.info("Dispatcher destroy success");
     }
 
@@ -392,7 +406,14 @@ public class Dispatcher implements LifeCycle {
         long openInterest = last.getOpenInterest();
         bar.setOpenInterest(openInterest);
         //注意，因为这里计算的原因，尽量不要盘中启动。
-        long volume = last.getVolume() - first.getPriVolume();
+        long priVolume = first.getPriVolume();
+        if(priVolume == 0) {
+            //尝试获取当前交易日的最后一分钟的交易量
+            String localSymbol = localSymbol(first.getSymbol(),first.getExchange().name());
+            priVolume = lastVolumeMap.getOrDefault(localSymbol,0L);
+        }
+
+        long volume = last.getVolume() - priVolume;
         bar.setVolume(volume);
         double high = first.getLastPrice();
         double low = first.getLastPrice();
@@ -444,6 +465,23 @@ public class Dispatcher implements LifeCycle {
         bar.setVolume(volume);
         return bar;
     }
+
+    private void initLastVolumes(){
+        String tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
+        String filePath = mBarPath + File.separator + tradingDay;
+        Map<String/*localSymbol*/,List<Bar>> mBarMap =  FileUtils.loadAll(filePath);
+        if(MapUtils.isEmpty( mBarMap)){
+            return;
+        }
+
+        mBarMap.forEach((localSymbol,mBars)->{
+            if(CollectionUtils.isEmpty(mBars)){return;}
+            Bar last = mBars.getLast();
+            lastVolumeMap.put(last.getSymbol(),last.getVolume());
+        });
+
+    }
+
 
 
 
