@@ -1,17 +1,12 @@
 package com.cyberquant.valiant.adapter;
 
-import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.gallant.*;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.tool.Dispatcher;
-import com.cyberquant.valiant.type.Ticket;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
-import com.google.common.eventbus.AsyncEventBus;
-import com.google.common.eventbus.EventBus;
-import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
@@ -46,15 +41,9 @@ public class MdApi implements LifeCycle {
 
     private JSONObject connectInfo;
 
-    private EventBus mdEventBus;
-
     private final Set<String> subscribed = Sets.newHashSet();
 
-    //需要释放的资源
-    private ExecutorService dispatchExecutor;
-
     private Dispatcher dispatcher;
-
 
 
     public MdApi(App app) {
@@ -74,9 +63,6 @@ public class MdApi implements LifeCycle {
         Optional<String> mdLibPath = Optional.ofNullable(app.config().getJSONObject("connectInfo"))
                 .map(c->c.getString("mdLibPath"));
         mdLibPath.ifPresent(System::load);
-
-        dispatchExecutor = initDispatchExecutor();
-        mdEventBus = new AsyncEventBus("md",dispatchExecutor);
 
         api = CThostFtdcMdApi.CreateFtdcMdApi();
         spi = new CtpTicketCallback(api);
@@ -107,22 +93,12 @@ public class MdApi implements LifeCycle {
     public void startDispatch(){
         dispatcher = new Dispatcher(app.strategyList());
         dispatcher.init();
-        mdEventBus.register(dispatcher);
     }
 
-    private ExecutorService initDispatchExecutor() {
-        ThreadFactory threadFactory = new ThreadFactoryBuilder().setNameFormat("dispatch-pool-%d").setUncaughtExceptionHandler((t, e) -> log.error("dispatch exception", e)).build();
 
-        int corePoolSize = Runtime.getRuntime().availableProcessors();
-        int maximumPoolSize = corePoolSize * 2 + 1;
-        return new ThreadPoolExecutor(corePoolSize, maximumPoolSize, 300, TimeUnit.SECONDS, new LinkedBlockingDeque<>(), threadFactory);
-    }
 
     @Override
     public void destroy() {
-        if(dispatchExecutor != null) {
-            dispatchExecutor.shutdown();
-        }
         if(dispatcher != null) {
             dispatcher.destroy();
         }
@@ -237,8 +213,7 @@ public class MdApi implements LifeCycle {
 
             try {
                 if (pDepthMarketData != null) {
-                    Ticket ticket = new Ticket(JSONObject.from(pDepthMarketData));
-                    mdEventBus.post(ticket);
+                    dispatcher.dispatch(pDepthMarketData);
                 } else {
                     log.error("NULL obj");
                 }

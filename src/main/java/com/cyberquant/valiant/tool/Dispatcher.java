@@ -1,6 +1,8 @@
 package com.cyberquant.valiant.tool;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
+import com.cyberquant.gallant.CThostFtdcDepthMarketDataField;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.Strategy;
@@ -11,7 +13,6 @@ import com.cyberquant.valiant.utils.FileUtils;
 import com.cyberquant.valiant.utils.ThreadUtils;
 import com.cyberquant.valiant.utils.TimeUtils;
 import com.google.common.collect.Lists;
-import com.google.common.eventbus.Subscribe;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
@@ -27,7 +28,6 @@ import java.util.*;
 import java.util.concurrent.*;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
-import static com.cyberquant.valiant.utils.SymbolUtils.product;
 
 /**
  * 功能：分发ticket/合成Bar并分发
@@ -53,6 +53,8 @@ public class Dispatcher implements LifeCycle {
 
     private ExecutorService ioExecutor;
 
+    private ExecutorService dispatchExecutor;
+
     private final String mBarPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + App.instance().name() + File.separator + "data" + File.separator + "mBar";
 
 
@@ -60,11 +62,7 @@ public class Dispatcher implements LifeCycle {
         this.strategyList = strategyList;
     }
 
-    @Subscribe
     public void onTicket(Ticket ticket) {
-        if (!init) {
-            return;
-        }
 
         LocalTime now = LocalTime.now();
         LocalTime ticketTime = ticket.getTime().toLocalTime();
@@ -100,14 +98,27 @@ public class Dispatcher implements LifeCycle {
                 ticketMap.put(ticket.getSymbol(), tickets);
             }
         }
+    }
 
-
+    public void dispatch(CThostFtdcDepthMarketDataField rawData) {
+        if (!init) {
+            return;
+        }
+        dispatchExecutor.submit(() -> {
+            Ticket ticket = new Ticket(JSONObject.from(rawData));
+            onTicket(ticket);
+        });
     }
 
     public TimerTask mBarTask() {
         return new TimerTask() {
             @Override
             public void run() {
+
+                if (!init) {
+                    return;
+                }
+
                 try {
                     //由于延迟3秒，故而当前一定是下一分钟的了。
                     LocalDateTime endTime = LocalDateTime.now().withSecond(0).withNano(0);
@@ -146,14 +157,17 @@ public class Dispatcher implements LifeCycle {
                                 FileUtils.append(path.toString(), mBar);
                             });
 
-                            //执行回调函数
+
+                            //分发mBar
                             for (Strategy strategy : strategyList) {
-                                try {
-                                    strategy.onBar(mBar);
-                                } catch (Throwable t) {
-                                    String errMsg = "strategy onBar error,mBar:%s,cause:%s".formatted(JSON.toJSONString(mBar), t.getMessage());
-                                    log.error(errMsg, t);
-                                }
+                                dispatchExecutor.submit(() -> {
+                                    try {
+                                        strategy.onBar(mBar);
+                                    } catch (Throwable t) {
+                                        String errMsg = "strategy onBar error,mBar:%s,cause:%s".formatted(JSON.toJSONString(mBar), t.getMessage());
+                                        log.error(errMsg, t);
+                                    }
+                                });
                             }
                         }
                     }
@@ -169,6 +183,10 @@ public class Dispatcher implements LifeCycle {
 
             @Override
             public void run() {
+
+                if (!init) {
+                    return;
+                }
 
                 try{
 
@@ -198,18 +216,20 @@ public class Dispatcher implements LifeCycle {
                     }
                     List<Bar> hBars = ThreadUtils.waitResult(futures);
 
-                    //调用回调函数
+                    //分发hBar
                     for (Bar hBar : hBars) {
                         if (hBar == null) {
                             continue;
                         }
                         for (Strategy strategy : strategyList) {
-                            try {
-                                strategy.onBar(hBar);
-                            } catch (Throwable t) {
-                                String errMsg = "strategy onBar error,bar:%s,cause:%s".formatted(JSON.toJSONString(hBar), t.getMessage());
-                                log.error(errMsg, t);
-                            }
+                            dispatchExecutor.submit(() -> {
+                                try {
+                                    strategy.onBar(hBar);
+                                } catch (Throwable t) {
+                                    String errMsg = "strategy onBar error,hBar:%s,cause:%s".formatted(JSON.toJSONString(hBar), t.getMessage());
+                                    log.error(errMsg, t);
+                                }
+                            });
                         }
                     }
                 } catch (Throwable t) {
@@ -225,6 +245,11 @@ public class Dispatcher implements LifeCycle {
 
             @Override
             public void run() {
+
+                if (!init) {
+                    return;
+                }
+
                 try{
                     List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
                     if(CollectionUtils.isEmpty(filePath)) {
@@ -255,12 +280,15 @@ public class Dispatcher implements LifeCycle {
                             continue;
                         }
                         for (Strategy strategy : strategyList) {
-                            try {
-                                strategy.onBar(dBar);
-                            } catch (Throwable t) {
-                                String errMsg = "strategy onBar error,bar:%s,cause:%s".formatted(JSON.toJSONString(dBar), t.getMessage());
-                                log.error(errMsg, t);
-                            }
+                            dispatchExecutor.submit(() -> {
+                                try {
+                                    strategy.onBar(dBar);
+                                } catch (Throwable t) {
+                                    String errMsg = "strategy onBar error,dBar:%s,cause:%s".formatted(JSON.toJSONString(dBar), t.getMessage());
+                                    log.error(errMsg, t);
+                                }
+                            });
+
                         }
                     }
                 } catch (Throwable t) {
@@ -277,6 +305,11 @@ public class Dispatcher implements LifeCycle {
 
             @Override
             public void run() {
+
+                if (!init) {
+                    return;
+                }
+
                 try{
                     List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
                     if(CollectionUtils.isEmpty(filePath)) {
@@ -307,12 +340,14 @@ public class Dispatcher implements LifeCycle {
                             continue;
                         }
                         for (Strategy strategy : strategyList) {
-                            try {
-                                strategy.onBar(tBar);
-                            } catch (Throwable t) {
-                                String errMsg = "strategy onBar error,bar:%s,cause:%s".formatted(JSON.toJSONString(tBar), t.getMessage());
-                                log.error(errMsg, t);
-                            }
+                            dispatchExecutor.submit(() -> {
+                                try {
+                                    strategy.onBar(tBar);
+                                } catch (Throwable t) {
+                                    String errMsg = "strategy onBar error,tBar:%s,cause:%s".formatted(JSON.toJSONString(tBar), t.getMessage());
+                                    log.error(errMsg, t);
+                                }
+                            });
                         }
                     }
                 } catch (Throwable t) {
@@ -337,6 +372,7 @@ public class Dispatcher implements LifeCycle {
         }
 
         ioExecutor = initIoExecutor();
+        dispatchExecutor = initDispatchExecutor();
         timer = new Timer();
 
         LocalDateTime nextMinute = LocalDateTime.now().plusMinutes(1).withSecond(2).withNano(0);
@@ -359,6 +395,8 @@ public class Dispatcher implements LifeCycle {
         this.init = true;
         log.info("Dispatcher init success");
 
+
+
     }
 
     private ExecutorService initIoExecutor() {
@@ -371,6 +409,16 @@ public class Dispatcher implements LifeCycle {
         return new ThreadPoolExecutor(corePoolSize,maximumPoolSize,300,TimeUnit.SECONDS,new LinkedBlockingDeque<>(),threadFactory);
     }
 
+    private ExecutorService initDispatchExecutor() {
+        ThreadFactory threadFactory = new ThreadFactoryBuilder()
+                .setNameFormat("dispatch-pool-%d")
+                .setUncaughtExceptionHandler((t, e) -> log.error("dispatch exception", e)).build();
+
+        int corePoolSize = Runtime.getRuntime().availableProcessors();
+        int maximumPoolSize = corePoolSize * 2 + 1;
+        return new ThreadPoolExecutor(corePoolSize, maximumPoolSize, 300, TimeUnit.SECONDS, new LinkedBlockingDeque<>(), threadFactory);
+    }
+
     @Override
     public void destroy() {
         if(timer != null) {
@@ -378,6 +426,9 @@ public class Dispatcher implements LifeCycle {
         }
         if(ioExecutor != null) {
             ioExecutor.shutdown();
+        }
+        if(dispatchExecutor != null) {
+            dispatchExecutor.shutdown();
         }
 
         ticketMap.clear();
