@@ -245,7 +245,7 @@ public class TestAction extends Action {
         } else {
             double marginUsed = 0.0;
 
-            List<PositionDetail> positionDetails = new ArrayList<>();
+            List<PositionDetail_> positionDetails = new ArrayList<>();
             trades.sort(Comparator.comparing(Trade::getTime));
 
             for(Trade trade : trades) {
@@ -265,12 +265,12 @@ public class TestAction extends Action {
                     marginUsed += price * volume * size * marginRatio;
                     //增加一笔持仓明细
                     PositionType positionType = direction == Direction.BUY ? PositionType.LONG : PositionType.SHORT;
-                    positionDetails.add(new PositionDetail(symbol, exchange, positionType, volume, price, 0));
+                    positionDetails.add(new PositionDetail_(symbol, exchange, positionType, volume, price, 0));
                 } else {
                     // 平仓：释放保证金，更新盈亏
                     long needRelease = volume;
                     PositionType needClosedPositionType = direction == Direction.BUY ? PositionType.SHORT : PositionType.LONG;
-                    for (PositionDetail detail : positionDetails) {
+                    for (PositionDetail_ detail : positionDetails) {
 
                         if (needRelease == 0) {
                             break;

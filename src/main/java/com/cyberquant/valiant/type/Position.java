@@ -58,8 +58,6 @@ public class Position {
         ydVolume = data.getLong("ydPosition");
         price = data.getDouble("openCost");
         pnl = data.getDouble("positionProfit");
-
-
     }
 
 }

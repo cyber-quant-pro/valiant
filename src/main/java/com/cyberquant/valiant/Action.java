@@ -84,7 +84,7 @@ public class Action {
      * @param price       价格
      * @param volume      手数
      */
-    public void buyOpen(String localSymbol, double price, int volume) {
+    public synchronized void buyOpen(String localSymbol, double price, int volume) {
         if (volume <= 0) {
             log.info("buyOpen:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this buyOpen", App.instance().tradingDay(), localSymbol, price, volume);
             return;
@@ -101,7 +101,7 @@ public class Action {
      * @param price       价格
      * @param volume      手数
      */
-    public void openLong(String localSymbol, double price, int volume) {
+    public synchronized void openLong(String localSymbol, double price, int volume) {
         buyOpen(localSymbol, price, volume);
     }
 
@@ -112,7 +112,7 @@ public class Action {
      * @param price       价格
      * @param volume      手数
      */
-    public void sellOpen(String localSymbol, double price, int volume) {
+    public synchronized void sellOpen(String localSymbol, double price, int volume) {
         if (volume <= 0) {
             log.info("sellOpen:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this sellOpen", App.instance().tradingDay(), localSymbol, price, volume);
             return;
@@ -128,7 +128,7 @@ public class Action {
      * @param price       价格
      * @param volume      手数
      */
-    public void openShort(String localSymbol, double price, int volume) {
+    public synchronized void openShort(String localSymbol, double price, int volume) {
         sellOpen(localSymbol, price, volume);
     }
 
@@ -139,7 +139,7 @@ public class Action {
      * @param price       价格
      * @param volume      手数
      */
-    public void buyClose(String localSymbol, double price, int volume) {
+    public synchronized void buyClose(String localSymbol, double price, int volume) {
         if (volume <= 0) {
             log.info("buyClose:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this buyClose", App.instance().tradingDay(), localSymbol, price, volume);
             return;
@@ -155,7 +155,7 @@ public class Action {
      * @param price       价格
      * @param volume      手数
      */
-    public void closeShort(String localSymbol, double price, int volume) {
+    public synchronized void closeShort(String localSymbol, double price, int volume) {
         buyClose(localSymbol, price, volume);
     }
 
@@ -167,7 +167,7 @@ public class Action {
      * @param price       价格
      * @param volume      手数
      */
-    public void sellClose(String localSymbol, double price, int volume) {
+    public synchronized void sellClose(String localSymbol, double price, int volume) {
         if (volume <= 0) {
             log.info("sellClose:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this sellClose", App.instance().tradingDay(), localSymbol, price, volume);
             return;
@@ -183,7 +183,7 @@ public class Action {
      * @param price       价格
      * @param volume      手数
      */
-    public void closeLong(String localSymbol, double price, int volume) {
+    public synchronized void closeLong(String localSymbol, double price, int volume) {
         sellClose(localSymbol, price, volume);
     }
 
@@ -195,7 +195,7 @@ public class Action {
      * @param localSymbol 合约
      * @param price       价格
      */
-    public void close(String localSymbol, double price) {
+    public synchronized void close(String localSymbol, double price) {
         List<Position> positions = queryPosition(localSymbol);
 
         int longVolume = 0;
@@ -226,7 +226,7 @@ public class Action {
      * @param price       买开的价格
      * @param volume      手数
      */
-    public void switchLong(String localSymbol, double price, int volume) {
+    public synchronized void switchLong(String localSymbol, double price, int volume) {
         List<Position> positions = queryPosition(localSymbol);
         int shortVolume = 0;
         for (Position position : positions) {
@@ -250,7 +250,7 @@ public class Action {
      * @param price       价格
      * @param volume      手数
      */
-    public void switchShort(String localSymbol, double price, int volume) {
+    public synchronized void switchShort(String localSymbol, double price, int volume) {
         List<Position> positions = queryPosition(localSymbol);
         int longVolume = 0;
         for (Position position : positions) {
@@ -272,7 +272,7 @@ public class Action {
      * @param orderId     订单ID
      * @param localSymbol 合约
      */
-    public void cancel(String orderId, String localSymbol) {
+    public synchronized void cancel(String orderId, String localSymbol) {
         this.tdApi.orderCancel(orderId, exchange(localSymbol), symbol(localSymbol));
         log.info("cancel:tradingDay={},orderId={},localSymbol={}", App.instance().tradingDay(), orderId, localSymbol);
     }
@@ -280,7 +280,7 @@ public class Action {
     /**
      * 全撤
      */
-    public void cancelAll() {
+    public synchronized void cancelAll() {
         List<Order> orders = queryOrder(null, null, null);
         List<Order> needCancelOrders = orders.stream().filter(o -> Lists.newArrayList(Status.NO_TRADE, Status.PART_TRADED).contains(o.getStatus())).toList();
         for (Order order : needCancelOrders) {
@@ -294,7 +294,7 @@ public class Action {
      *
      * @return 返回当前账户信息，包含权益/保证金占用/可用余额
      */
-    public Account queryAccount() {
+    public synchronized Account queryAccount() {
         String res = justDoCall(this.tdApi.qryTradingAccount());
         if (StringUtils.isBlank(res)) {
             return null;
@@ -311,7 +311,7 @@ public class Action {
      * @param to          时间-结束  可以为空
      * @return 符合条件的报单信息
      */
-    public List<Order> queryOrder(String localSymbol, LocalDateTime from, LocalDateTime to) {
+    public synchronized List<Order> queryOrder(String localSymbol, LocalDateTime from, LocalDateTime to) {
         String res = justDoCall(this.tdApi.qryOrder(symbol(localSymbol), null, null));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return null;
@@ -326,14 +326,14 @@ public class Action {
     }
 
     /**
-     * 查询当前账户的成交信息
+     * 查询当前账户的成交信息,注意，只会返回当前交易日的
      *
      * @param localSymbol 合约 可以为空
      * @param from        时间-开始 可以为空
      * @param to          时间-结束 可以为空
      * @return 符合条件的成交信息
      */
-    public List<Trade> queryTrade(String localSymbol, LocalDateTime from, LocalDateTime to) {
+    public synchronized List<Trade> queryTrade(String localSymbol, LocalDateTime from, LocalDateTime to) {
         String res = justDoCall(this.tdApi.qryTrade(symbol(localSymbol), TimeUtils.formatDate(from), TimeUtils.formatDate(to)));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return null;
@@ -353,7 +353,7 @@ public class Action {
      * @param localSymbol 合约，可以为空
      * @return 符合条件的持仓信息
      */
-    public List<Position> queryPosition(String localSymbol) {
+    public synchronized List<Position> queryPosition(String localSymbol) {
         String res = justDoCall(this.tdApi.qryInvestorPosition(symbol(localSymbol)));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return null;
@@ -363,6 +363,19 @@ public class Action {
             return ((JSONArray) o).stream().map(d -> new Position((JSONObject) d)).toList();
         } else {
             return Lists.newArrayList(new Position((JSONObject) o));
+        }
+    }
+
+    public synchronized List<PositionDetail> queryPositionDetail(String localSymbol) {
+        String res = justDoCall(this.tdApi.qryInvestorPositionDetail(symbol(localSymbol)));
+        if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
+            return null;
+        }
+        Object o = JSON.parse(res);
+        if (o instanceof JSONArray) {
+            return ((JSONArray) o).stream().map(d -> new PositionDetail((JSONObject) d)).toList();
+        } else {
+            return Lists.newArrayList(new PositionDetail((JSONObject) o));
         }
     }
 

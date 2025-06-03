@@ -287,10 +287,11 @@ public class TdApi implements LifeCycle {
         return call(requestId -> api.ReqQryInvestorPosition(req, requestId), RequestUtils.nextId());
     }
 
-    public CompletableFuture<String> qryInvestorPositionDetail() {
+    public CompletableFuture<String> qryInvestorPositionDetail(String instrumentId) {
         CThostFtdcQryInvestorPositionDetailField req = new CThostFtdcQryInvestorPositionDetailField();
         req.setBrokerID(connectInfo.getString("brokerId"));
         req.setInvestorID(connectInfo.getString("investorId"));
+        req.setInstrumentID(instrumentId);
         return call(requestId -> api.ReqQryInvestorPositionDetail(req, requestId), RequestUtils.nextId());
     }
 

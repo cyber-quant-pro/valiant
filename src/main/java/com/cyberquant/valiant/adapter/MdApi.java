@@ -213,7 +213,9 @@ public class MdApi implements LifeCycle {
 
             try {
                 if (pDepthMarketData != null) {
-                    dispatcher.dispatch(pDepthMarketData);
+                    if (dispatcher != null) {
+                        dispatcher.dispatch(pDepthMarketData);
+                    }
                 } else {
                     log.error("NULL obj");
                 }

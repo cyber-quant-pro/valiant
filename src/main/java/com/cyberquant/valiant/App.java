@@ -47,6 +47,8 @@ public class App implements LifeCycle{
 
     private TdApi tdApi;
 
+    private Action action;
+
     private WebServer webServer;
 
     private String name;
@@ -81,12 +83,8 @@ public class App implements LifeCycle{
     }
 
     public Action action(){
-        String pattern = Optional.ofNullable(config.getString("pattern")).orElse("real");
-        if (StringUtils.equals(pattern, "test")) {
-            return TestAction.instance();
-        } else {
-            return Action.with(mdApi, tdApi);
-        }
+        return action;
+
     }
 
     public LocalDateTime tradingDay() {
@@ -129,6 +127,10 @@ public class App implements LifeCycle{
             mdApi.startDispatch();
             initWebServer();
         } else if (StringUtils.equals(pattern, "test")) {
+
+            //0.初始化action帮助类
+            this.action = TestAction.instance();
+
             //1.数据初始化
             Map<String,List<Bar>> barMap = initTestData();
 
@@ -176,6 +178,9 @@ public class App implements LifeCycle{
                 this.tdApi = tdApi;
                 tdApi.init();
             }
+
+            //初始化action帮助类
+            this.action = Action.with(mdApi, tdApi);
 
             //初始化其他属性,如当前交易日最新的累计成交量
 
