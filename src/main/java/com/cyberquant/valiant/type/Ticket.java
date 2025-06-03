@@ -244,25 +244,25 @@ public class Ticket {
 
 
             LocalDateTime time = null;
-
-            // 针对大商所 (DCE) 进行特殊处理
-            if (exchange == Exchange.DCE) {
-                String timestamp = LocalDate.now() + " " + data.getString("updateTime") + "." + data.getInteger("updateMillisec") / 100;
-                DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.S");
-                time = LocalDateTime.parse(timestamp, formatter);
-            } else {
-                // 正常情况下的 Tick 处理
-                String timestamp = data.getString("actionDay") + " " + data.getString("updateTime") + "." + data.getInteger("updateMillisec") / 100;
-                DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyyMMdd HH:mm:ss.S");
-                try {
+            String timestamp = null;
+            try {
+                // 针对大商所 (DCE) 进行特殊处理
+                if (exchange == Exchange.DCE) {
+                    timestamp = LocalDate.now() + " " + data.getString("updateTime") + "." + data.getInteger("updateMillisec") / 100;
+                    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.S");
                     time = LocalDateTime.parse(timestamp, formatter);
-                } catch (DateTimeParseException e) {
-                    // 异常处理：使用当天日期拼接时间戳
-                    timestamp = LocalDate.now() + " " + timestamp;
-                    DateTimeFormatter fallbackFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd yyyyMMdd HH:mm:ss.S");
-                    time = LocalDateTime.parse(timestamp, fallbackFormatter);
+                } else {
+                    // 正常情况下的 Tick 处理
+                    timestamp = data.getString("actionDay") + " " + data.getString("updateTime") + "." + data.getInteger("updateMillisec") / 100;
+                    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyyMMdd HH:mm:ss.S");
+                    time = LocalDateTime.parse(timestamp, formatter);
                 }
+            } catch (DateTimeParseException e) {
+                // 异常兜底，使用当前时间戳
+                log.warn("hit date time exception fallback,data:{},error:{}", data, e.getMessage());
+                time = LocalDateTime.now();
             }
+
 
             this.time = time;
 

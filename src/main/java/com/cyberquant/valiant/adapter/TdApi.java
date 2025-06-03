@@ -107,6 +107,10 @@ public class TdApi implements LifeCycle {
         log.info("tdApi destroy success");
     }
 
+    public String getTradingDay() {
+        return api.GetTradingDay();
+    }
+
     public CompletableFuture<Void> registerFront() {
         CTPRequest register = requestId -> {
             String tdAddress = connectInfo.getString("tdAddress");

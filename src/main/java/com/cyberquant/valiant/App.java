@@ -92,7 +92,7 @@ public class App implements LifeCycle{
         if (StringUtils.equals(pattern, "test")) {
             return tradingDay;
         } else {
-            return TimeUtils.parseDate(mdApi.getTradingDay());
+            return TimeUtils.parseDate(tdApi.getTradingDay());
         }
     }
 

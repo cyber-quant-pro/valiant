@@ -51,10 +51,6 @@ public class MdApi implements LifeCycle {
         this.connectInfo = app.config().getJSONObject("connectInfo");
     }
 
-    public String getTradingDay() {
-        return api.GetTradingDay();
-    }
-
     @SneakyThrows
     @Override
     public void init() {
