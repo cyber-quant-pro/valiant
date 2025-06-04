@@ -26,6 +26,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.stream.Collectors;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
 
@@ -123,6 +124,9 @@ public class Dispatcher implements LifeCycle {
                     //由于延迟3秒，故而当前一定是下一分钟的了。
                     LocalDateTime endTime = LocalDateTime.now().withSecond(0).withNano(0);
 
+                    List<Bar> batch = Lists.newArrayList();
+
+                    //1.构建bar
                     for (String symbol : ticketMap.keySet()) {
                         List<Ticket> tickets = ticketMap.get(symbol);
                         if (CollectionUtils.isEmpty(tickets)) {
@@ -148,29 +152,52 @@ public class Dispatcher implements LifeCycle {
                                 continue;
                             }
 
+                            batch.add(mBar);
+
                             ticketMap.put(symbol, rest);
-                            String exchangeCode = mBar.getExchange().name();
-
-                            //将mBar回写到文件中
-                            ioExecutor.submit(() -> {
-                                Path path = Paths.get(mBarPath,mBar.getTradingDay(), localSymbol(symbol, exchangeCode) + ".csv");
-                                FileUtils.append(path.toString(), mBar);
-                            });
-
-
-                            //分发mBar
-                            for (Strategy strategy : strategyList) {
-                                dispatchExecutor.submit(() -> {
-                                    try {
-                                        strategy.onBar(mBar);
-                                    } catch (Throwable t) {
-                                        String errMsg = "strategy onBar error,mBar:%s,cause:%s".formatted(JSON.toJSONString(mBar), t.getMessage());
-                                        log.error(errMsg, t);
-                                    }
-                                });
-                            }
                         }
                     }
+
+                    if(CollectionUtils.isEmpty(batch)) {
+                        return;
+                    }
+
+                    //2.分发bar
+                    for (Strategy strategy : strategyList) {
+
+                        for (Bar mBar : batch) {
+                            dispatchExecutor.submit(() -> {
+                                try {
+                                    strategy.onBar(mBar);
+                                } catch (Throwable t) {
+                                    String errMsg = "strategy onBar error,mBar:%s,cause:%s".formatted(JSON.toJSONString(mBar), t.getMessage());
+                                    log.error(errMsg, t);
+                                }
+                            });
+                        }
+
+                        dispatchExecutor.submit(() -> {
+                            try {
+                                strategy.onBatch(batch);
+                            } catch (Throwable t) {
+                                String errMsg = "strategy onBatch error,interval:%s,cause:%s".formatted(Interval.MINUTE.name(), t.getMessage());
+                                log.error(errMsg, t);
+                            }
+                        });
+                    }
+
+                    //3.将mBar写回至文件
+                    for (Bar mBar : batch) {
+                        String symbol = mBar.getSymbol();
+                        String exchangeCode = mBar.getExchange().name();
+                        ioExecutor.submit(() -> {
+                            Path path = Paths.get(mBarPath,mBar.getTradingDay(), localSymbol(symbol, exchangeCode) + ".csv");
+                            FileUtils.append(path.toString(), mBar);
+                        });
+                    }
+
+
+
                 } catch (Throwable t) {
                     log.error("mBarTask error", t);
                 }
@@ -190,6 +217,7 @@ public class Dispatcher implements LifeCycle {
 
                 try{
 
+                    //1.构造bar
                     List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
                     if(CollectionUtils.isEmpty(filePath)) {
                         return;
@@ -214,14 +242,16 @@ public class Dispatcher implements LifeCycle {
                             return buildBar(bars, Interval.HOUR);
                         }));
                     }
-                    List<Bar> hBars = ThreadUtils.waitResult(futures);
+                    List<Bar> batch = ThreadUtils.waitResult(futures).stream().filter(Objects::nonNull).toList();
 
-                    //分发hBar
-                    for (Bar hBar : hBars) {
-                        if (hBar == null) {
-                            continue;
-                        }
-                        for (Strategy strategy : strategyList) {
+                    if(CollectionUtils.isEmpty(batch)) {
+                        return;
+                    }
+
+                    //2.分发bar
+                    for (Strategy strategy : strategyList) {
+
+                        for (Bar hBar : batch) {
                             dispatchExecutor.submit(() -> {
                                 try {
                                     strategy.onBar(hBar);
@@ -231,7 +261,17 @@ public class Dispatcher implements LifeCycle {
                                 }
                             });
                         }
+
+                        dispatchExecutor.submit(() -> {
+                            try {
+                                strategy.onBatch(batch);
+                            } catch (Throwable t) {
+                                String errMsg = "strategy onBatch error,interval:%s,cause:%s".formatted(Interval.HOUR.name(), t.getMessage());
+                                log.error(errMsg, t);
+                            }
+                        });
                     }
+
                 } catch (Throwable t) {
                     log.error("hBarTask error", t);
                 }
@@ -251,6 +291,7 @@ public class Dispatcher implements LifeCycle {
                 }
 
                 try{
+                    //1.构造bar
                     List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
                     if(CollectionUtils.isEmpty(filePath)) {
                         return;
@@ -272,14 +313,17 @@ public class Dispatcher implements LifeCycle {
                             return buildBar(mBars, Interval.DAY);
                         }));
                     }
-                    List<Bar> dBars = ThreadUtils.waitResult(futures);
+                    List<Bar> batch = ThreadUtils.waitResult(futures).stream().filter(Objects::nonNull).toList();
 
-                    //调用回调函数
-                    for (Bar dBar : dBars) {
-                        if (dBar == null) {
-                            continue;
-                        }
-                        for (Strategy strategy : strategyList) {
+                    if(CollectionUtils.isEmpty(batch)) {
+                        return;
+                    }
+
+
+                    //2.分发bar
+                    for (Strategy strategy : strategyList) {
+
+                        for (Bar dBar : batch) {
                             dispatchExecutor.submit(() -> {
                                 try {
                                     strategy.onBar(dBar);
@@ -288,8 +332,16 @@ public class Dispatcher implements LifeCycle {
                                     log.error(errMsg, t);
                                 }
                             });
-
                         }
+
+                        dispatchExecutor.submit(() -> {
+                            try {
+                                strategy.onBatch(batch);
+                            } catch (Throwable t) {
+                                String errMsg = "strategy onBatch error,interval:%s,cause:%s".formatted(Interval.DAY.name(), t.getMessage());
+                                log.error(errMsg, t);
+                            }
+                        });
                     }
                 } catch (Throwable t) {
                     log.error("dBarTask error", t);
@@ -311,6 +363,8 @@ public class Dispatcher implements LifeCycle {
                 }
 
                 try{
+
+                    //1.构造bar
                     List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
                     if(CollectionUtils.isEmpty(filePath)) {
                         return;
@@ -332,14 +386,15 @@ public class Dispatcher implements LifeCycle {
                             return buildBar(mBars, Interval.TAIL);
                         }));
                     }
-                    List<Bar> tBars = ThreadUtils.waitResult(futures);
+                    List<Bar> batch = ThreadUtils.waitResult(futures).stream().filter(Objects::nonNull).toList();
 
-                    //调用回调函数
-                    for (Bar tBar : tBars) {
-                        if (tBar == null) {
-                            continue;
-                        }
-                        for (Strategy strategy : strategyList) {
+                    if(CollectionUtils.isEmpty(batch)) {
+                        return;
+                    }
+
+                    for (Strategy strategy : strategyList) {
+
+                        for (Bar tBar : batch) {
                             dispatchExecutor.submit(() -> {
                                 try {
                                     strategy.onBar(tBar);
@@ -349,6 +404,15 @@ public class Dispatcher implements LifeCycle {
                                 }
                             });
                         }
+
+                        dispatchExecutor.submit(() -> {
+                            try {
+                                strategy.onBatch(batch);
+                            } catch (Throwable t) {
+                                String errMsg = "strategy onBatch error,interval:%s,cause:%s".formatted(Interval.TAIL.name(), t.getMessage());
+                                log.error(errMsg, t);
+                            }
+                        });
                     }
                 } catch (Throwable t) {
                     log.error("tBarTask error", t);
