@@ -79,6 +79,15 @@ public class Dispatcher implements LifeCycle {
             return;
         }
 
+        /*
+         * 开盘集合竞价阶段，也会传过来ticket，但是这些ticket实际上没有成交量，
+         * 也需要将其过滤掉
+         */
+        if(ticket.getVolume()<=0){
+            //无效数据，忽略之
+            return;
+        }
+
 
         Object lock = lockMap.computeIfAbsent(ticket.getSymbol(), s -> new Object());
         synchronized (lock) {
