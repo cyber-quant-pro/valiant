@@ -314,7 +314,7 @@ public class Action {
     public synchronized List<Order> queryOrder(String localSymbol, LocalDateTime from, LocalDateTime to) {
         String res = justDoCall(this.tdApi.qryOrder(symbol(localSymbol), null, null));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
-            return null;
+            return Lists.newArrayList();
         }
         Object o = JSON.parse(res);
         if (o instanceof JSONArray) {
@@ -336,7 +336,7 @@ public class Action {
     public synchronized List<Trade> queryTrade(String localSymbol, LocalDateTime from, LocalDateTime to) {
         String res = justDoCall(this.tdApi.qryTrade(symbol(localSymbol), TimeUtils.formatDate(from), TimeUtils.formatDate(to)));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
-            return null;
+            return Lists.newArrayList();
         }
         Object o = JSON.parse(res);
         if (o instanceof JSONArray) {
@@ -356,11 +356,14 @@ public class Action {
     public synchronized List<Position> queryPosition(String localSymbol) {
         String res = justDoCall(this.tdApi.qryInvestorPosition(symbol(localSymbol)));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
-            return null;
+            return Lists.newArrayList();
         }
         Object o = JSON.parse(res);
         if (o instanceof JSONArray) {
-            return ((JSONArray) o).stream().map(d -> new Position((JSONObject) d)).toList();
+            return ((JSONArray) o).stream()
+                    .map(d -> new Position((JSONObject) d))
+                    .filter(p->p.getVolume()>0)
+                    .toList();
         } else {
             return Lists.newArrayList(new Position((JSONObject) o));
         }
@@ -369,11 +372,14 @@ public class Action {
     public synchronized List<PositionDetail> queryPositionDetail(String localSymbol) {
         String res = justDoCall(this.tdApi.qryInvestorPositionDetail(symbol(localSymbol)));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
-            return null;
+            return Lists.newArrayList();
         }
         Object o = JSON.parse(res);
         if (o instanceof JSONArray) {
-            return ((JSONArray) o).stream().map(d -> new PositionDetail((JSONObject) d)).toList();
+            return ((JSONArray) o).stream()
+                    .map(d -> new PositionDetail((JSONObject) d))
+                    .filter(pd->pd.getVolume()>0)
+                    .toList();
         } else {
             return Lists.newArrayList(new PositionDetail((JSONObject) o));
         }
