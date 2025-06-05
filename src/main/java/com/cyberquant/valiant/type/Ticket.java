@@ -225,14 +225,6 @@ public class Ticket {
     public Ticket(JSONObject data) {
         try {
 
-
-            tradingDay = data.getString("tradingDay");
-
-            //郑商所夜盘的tradingDay为当日日期，需要处理成标准的交易日
-            if (exchange == Exchange.CZCE) {
-                tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
-            }
-
             symbol = data.getString("instrumentID");
 
             String exchangeId = data.getString("exchangeID");
@@ -242,6 +234,11 @@ public class Ticket {
                 exchange = Exchange.valueOf(SymbolUtils.exchangeOf(symbol));
             }
 
+            tradingDay = data.getString("tradingDay");
+            //郑商所夜盘的tradingDay为当日日期，需要处理成标准的交易日
+            if (exchange == Exchange.CZCE) {
+                tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
+            }
 
             LocalDateTime time = null;
             String timestamp = null;
