@@ -54,8 +54,8 @@ public class FileUtils {
                     bar.setHigh(Double.parseDouble(values[fieldLoc.get("high")]));
                     bar.setLow(Double.parseDouble(values[fieldLoc.get("low")]));
                     bar.setClose(Double.parseDouble(values[fieldLoc.get("close")]));
-                    bar.setVolume((long) Double.parseDouble(values[fieldLoc.get("volume")]));
-                    bar.setOpenInterest((long) Double.parseDouble(values[fieldLoc.get("openInterest")]));
+                    bar.setVolume((int) Double.parseDouble(values[fieldLoc.get("volume")]));
+                    bar.setOpenInterest((int) Double.parseDouble(values[fieldLoc.get("openInterest")]));
                     bar.setSymbol(SymbolUtils.symbol(localSymbol));
                     bar.setExchange(Exchange.valueOf(SymbolUtils.exchange(localSymbol)));
                     bar.setInterval(Interval.DAY);

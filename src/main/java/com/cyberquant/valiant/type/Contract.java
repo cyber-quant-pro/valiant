@@ -43,7 +43,7 @@ public class Contract {
      */
     private double priceTick;
 
-    private long minVolume;
+    private int minVolume;
     private boolean stopSupport;
     private boolean netPosition;
 

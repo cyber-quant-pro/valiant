@@ -38,10 +38,10 @@ public class Order {
     private double price;
 
     //报单数量
-    private long volume;
+    private int volume;
 
     //成交数量
-    private long traded;
+    private int traded;
 
     private Status status;
 
@@ -67,11 +67,11 @@ public class Order {
             direction = DIRECTION_TYPE_MAP.get(data.getString("direction"));
             offset = OFFSET_TYPE_MAP.get(data.getString("combOffsetFlag"));
             price = data.getDouble("limitPrice");
-            volume = data.getLong("volumeTotalOriginal");
+            volume = data.getInteger("volumeTotalOriginal");
 
             status = STATUS_TYPE_MAP.get(data.getString("orderStatus"));
             statusMsg = data.getString("statusMsg");
-            traded = data.getLong("volumeTraded");
+            traded = data.getInteger("volumeTraded");
 
             String insertDate = data.getString("insertDate");
             time = TimeUtils.parseDateTime(insertDate + " " + data.getString("insertTime"));

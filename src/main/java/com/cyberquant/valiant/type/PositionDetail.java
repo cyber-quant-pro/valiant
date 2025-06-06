@@ -31,7 +31,7 @@ public class PositionDetail {
     /**
      * 当前该合约方向的总持仓，随着客户开仓平仓而变动
      */
-    private long volume;
+    private int volume;
 
     private double openPrice;
 

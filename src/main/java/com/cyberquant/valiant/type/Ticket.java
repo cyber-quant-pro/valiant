@@ -49,12 +49,12 @@ public class Ticket {
     /**
      * 成交量（当日累计成交量），默认为 0
      */
-    private long volume = 0;
+    private int volume = 0;
 
     /**
      * 上一个ticket的成交量,默认为0
      */
-    private long priVolume = 0;
+    private int priVolume = 0;
 
     /**
      * 最新价（当前成交价），默认为 0
@@ -264,7 +264,7 @@ public class Ticket {
             this.time = time;
 
             lastPrice = data.getDouble("lastPrice");
-            volume = data.getLong("volume");
+            volume = data.getInteger("volume");
             turnover = data.getDouble("turnover");
             openInterest = data.getDouble("openInterest").intValue();
             openPrice = data.getDouble("openPrice");
@@ -319,7 +319,7 @@ public class Ticket {
     }
 
     // 全字段构造函数（可选）
-    public Ticket(LocalDateTime time, String symbol, Exchange exchange, long volume, double lastPrice, double limitUp, double limitDown, int openInterest, double averagePrice, double settlementPrice, double preSettlementPrice, int preOpenInterest, double openPrice, double highPrice, double lowPrice, double preClose, double turnover, double bidPrice1, double bidPrice2, double bidPrice3, double bidPrice4, double bidPrice5, double askPrice1, double askPrice2, double askPrice3, double askPrice4, double askPrice5, double bidVolume1, double bidVolume2, double bidVolume3, double bidVolume4, double bidVolume5, double askVolume1, double askVolume2, double askVolume3, double askVolume4, double askVolume5) {
+    public Ticket(LocalDateTime time, String symbol, Exchange exchange, int volume, double lastPrice, double limitUp, double limitDown, int openInterest, double averagePrice, double settlementPrice, double preSettlementPrice, int preOpenInterest, double openPrice, double highPrice, double lowPrice, double preClose, double turnover, double bidPrice1, double bidPrice2, double bidPrice3, double bidPrice4, double bidPrice5, double askPrice1, double askPrice2, double askPrice3, double askPrice4, double askPrice5, double bidVolume1, double bidVolume2, double bidVolume3, double bidVolume4, double bidVolume5, double askVolume1, double askVolume2, double askVolume3, double askVolume4, double askVolume5) {
         this.time = time;
         this.symbol = symbol;
         this.exchange = exchange;

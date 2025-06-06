@@ -34,7 +34,7 @@ public class TestAction extends Action {
         return "TEST_" + (++tradeIdCounter);
     }
 
-    private void createTrade(String localSymbol, double price, long volume, Direction direction, Offset offset) {
+    private void createTrade(String localSymbol, double price, int volume, Direction direction, Offset offset) {
 
         String symbol = symbol(localSymbol);
         Exchange exchange = Exchange.valueOf(exchange(localSymbol));
@@ -69,9 +69,9 @@ public class TestAction extends Action {
             return;
         }
 
-        long shortVolume = queryPosition(localSymbol).stream()
+        int shortVolume = queryPosition(localSymbol).stream()
                 .filter(p -> p.getPositionType() == PositionType.SHORT)
-                .mapToLong(Position::getVolume)
+                .mapToInt(Position::getVolume)
                 .sum();
         if (shortVolume < volume) {
             throw new IllegalArgumentException("no enough short position to close");
@@ -96,9 +96,9 @@ public class TestAction extends Action {
             log.info("sellClose:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this sellClose", App.instance().tradingDay(), localSymbol, price, volume);
             return;
         }
-        long longVolume = queryPosition(localSymbol).stream()
+        int longVolume = queryPosition(localSymbol).stream()
                 .filter(p -> p.getPositionType() == PositionType.LONG)
-                .mapToLong(Position::getVolume)
+                .mapToInt(Position::getVolume)
                 .sum();
         if (longVolume < volume) {
             throw new IllegalArgumentException("no enough long position to close");
@@ -140,8 +140,8 @@ public class TestAction extends Action {
         if(CollectionUtils.isEmpty(trades)) return new ArrayList<>();
 
         trades.sort(Comparator.comparing(Trade::getTime));
-        long longVolume = 0;//多头仓位手数
-        long shortVolume = 0;//空头仓位手数
+        int longVolume = 0;//多头仓位手数
+        int shortVolume = 0;//空头仓位手数
         double longMoney = 0;//多头仓位总价，用于计算现有均价
         double shortMoney = 0;//空头仓位总价，用于计算现有均价
         for (Trade trade : trades) {
@@ -252,7 +252,7 @@ public class TestAction extends Action {
                 String symbol = trade.getSymbol();
                 Exchange exchange = trade.getExchange();
                 double price = trade.getPrice();
-                long volume = trade.getVolume();
+                int volume = trade.getVolume();
                 Direction direction = trade.getDirection();
                 Offset offset = trade.getOffset();
                 Contract contract = TestUtils.getContract(symbol);
@@ -268,7 +268,7 @@ public class TestAction extends Action {
                     positionDetails.add(new PositionDetail_(symbol, exchange, positionType, volume, price, 0));
                 } else {
                     // 平仓：释放保证金，更新盈亏
-                    long needRelease = volume;
+                    int needRelease = volume;
                     PositionType needClosedPositionType = direction == Direction.BUY ? PositionType.SHORT : PositionType.LONG;
                     for (PositionDetail_ detail : positionDetails) {
 
@@ -277,11 +277,11 @@ public class TestAction extends Action {
                         }
 
                         if (detail.getSymbol().equals(symbol) && detail.getPositionType().equals(needClosedPositionType)) {
-                            long canReleased = detail.getVolume() - detail.getCloseVolume();
+                            int canReleased = detail.getVolume() - detail.getCloseVolume();
                             if (canReleased > 0) {
 
                                 //持仓明细更新
-                                long released = Math.min(canReleased, needRelease);
+                                int released = Math.min(canReleased, needRelease);
                                 detail.setCloseVolume(released + detail.getCloseVolume());
                                 needRelease -= released;
 

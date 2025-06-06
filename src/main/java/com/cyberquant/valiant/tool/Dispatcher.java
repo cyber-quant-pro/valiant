@@ -46,7 +46,7 @@ public class Dispatcher implements LifeCycle {
     private final Map<String/*symbol*/,Ticket> lastTicketMap = new ConcurrentHashMap<>();
 
     //服务初始化时写入
-    private final Map<String/*symbol*/,Long> lastVolumeMap = new ConcurrentHashMap<>();
+    private final Map<String/*symbol*/,Integer> lastVolumeMap = new ConcurrentHashMap<>();
 
     private final Map<String, Object> lockMap = new ConcurrentHashMap<>();
 
@@ -527,17 +527,17 @@ public class Dispatcher implements LifeCycle {
         bar.setOpen(first.getLastPrice());
         bar.setClose(last.getLastPrice());
 
-        long openInterest = last.getOpenInterest();
+        int openInterest = last.getOpenInterest();
         bar.setOpenInterest(openInterest);
         //注意，因为这里计算的原因，尽量不要盘中启动。
-        long priVolume = first.getPriVolume();
+        int priVolume = first.getPriVolume();
         if(priVolume == 0) {
             //尝试获取当前交易日的最后一分钟的交易量
             String localSymbol = localSymbol(first.getSymbol(),first.getExchange().name());
-            priVolume = lastVolumeMap.getOrDefault(localSymbol,0L);
+            priVolume = lastVolumeMap.getOrDefault(localSymbol,0);
         }
 
-        long volume = last.getVolume() - priVolume;
+        int volume = last.getVolume() - priVolume;
         bar.setVolume(volume);
         double high = first.getLastPrice();
         double low = first.getLastPrice();
@@ -569,10 +569,10 @@ public class Dispatcher implements LifeCycle {
         bar.setOpen(first.getOpen());
         bar.setClose(last.getClose());
 
-        long openInterest = last.getOpenInterest();
+        int openInterest = last.getOpenInterest();
         bar.setOpenInterest(openInterest);
 
-        long volume = 0;
+        int volume = 0;
         double high = first.getHigh();
         double low = first.getHigh();
         for (Bar b : bars) {

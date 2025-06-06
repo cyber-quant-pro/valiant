@@ -20,7 +20,7 @@ public class PositionDetail_ {
     /**
      * 开仓手数
      */
-    private long volume;
+    private int volume;
 
     /**
      * 开仓价
@@ -30,6 +30,6 @@ public class PositionDetail_ {
     /**
      * 已平掉的手数
      */
-    private long closeVolume;
+    private int closeVolume;
 
 }

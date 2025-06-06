@@ -37,7 +37,7 @@ public class Trade {
 
     private double price;
 
-    private long volume;
+    private int volume;
 
     private LocalDateTime time;
 
@@ -53,7 +53,7 @@ public class Trade {
             direction = DIRECTION_TYPE_MAP.get(data.getString("direction"));
             offset = OFFSET_TYPE_MAP.get(data.getString("offsetFlag"));
             price = data.getDouble("price");
-            volume = data.getLong("volume");
+            volume = data.getInteger("volume");
             time = TimeUtils.parseDateTime(data.getString("tradeDate") + " " + data.getString("tradeTime"));
             isLocal = false;
         } catch (Exception e){

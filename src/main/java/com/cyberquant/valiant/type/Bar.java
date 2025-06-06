@@ -22,9 +22,9 @@ public class Bar {
 
     private double close;
 
-    private long volume;
+    private int volume;
 
-    private long openInterest;
+    private int openInterest;
 
     private Interval interval;
 
