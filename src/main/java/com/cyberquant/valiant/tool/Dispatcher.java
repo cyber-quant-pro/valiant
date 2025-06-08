@@ -551,6 +551,17 @@ public class Dispatcher implements LifeCycle {
         }
         bar.setHigh(high);
         bar.setLow(low);
+
+
+        double avg = (bar.getOpen() + bar.getHigh() + bar.getLow() + bar.getClose()) / 4;
+        double dev = avg * 0.1;
+        boolean outlier = Math.abs(bar.getOpen() - avg) > dev
+                || Math.abs(bar.getHigh() - avg) > dev
+                || Math.abs(bar.getLow() - avg) > dev
+                || Math.abs(bar.getClose() - avg) > dev;
+        if (outlier) {
+            log.error("outlier price bar:{},tickets:{}", JSON.toJSONString(bar), JSON.toJSONString(tickets));
+        }
         return bar;
     }
 
