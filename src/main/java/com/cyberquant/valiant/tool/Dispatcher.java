@@ -83,7 +83,16 @@ public class Dispatcher implements LifeCycle {
          * 开盘集合竞价阶段，也会传过来tick，但是这些tick实际上没有成交量，
          * 也需要将其过滤掉
          */
-        if(tick.getVolume()<=0){
+        if (tick.getVolume() <= 0) {
+            //无效数据，忽略之
+            return;
+        }
+
+        /*
+         * 经过线上观察发现，没有成交的时候，也会发一些tick过来，此时他的lastPrice会非常小，但是数值
+         * 也没有办法确定，但是肯定小于1，这样的数据也是垃圾数据，需要过滤掉
+         */
+        if (tick.getLastPrice() < 1) {
             //无效数据，忽略之
             return;
         }

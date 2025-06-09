@@ -54,7 +54,7 @@ public class RenkoDispatcher implements LifeCycle {
 
     private ExecutorService dispatchExecutor;
 
-    private final String mBarPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + App.instance().name() + File.separator + "data" + File.separator + "mBar";
+    private final String pc05BarPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + App.instance().name() + File.separator + "data" + File.separator + "pc05Bar";
 
 
     public RenkoDispatcher(List<Strategy> strategyList) {
@@ -86,6 +86,15 @@ public class RenkoDispatcher implements LifeCycle {
             return;
         }
 
+        /*
+         * 经过线上观察发现，没有成交的时候，也会发一些tick过来，此时他的lastPrice会非常小，但是数值
+         * 也没有办法确定，但是肯定小于1，这样的数据也是垃圾数据，需要过滤掉
+         */
+        if (tick.getLastPrice() < 1) {
+            //无效数据，忽略之
+            return;
+        }
+
 
         Object lock = lockMap.computeIfAbsent(tick.getSymbol(), s -> new Object());
         synchronized (lock) {
@@ -105,14 +114,17 @@ public class RenkoDispatcher implements LifeCycle {
             }
 
             double lastPrice = tick.getLastPrice();
-            double prevPrice = lastBarPriceMap.getOrDefault(tick.getSymbol(),lastPrice);
-            if (Math.abs(prevPrice - lastPrice) > prevPrice * range) {
-                Bar bar = buildBar(tickMap.get(tick.getSymbol()));
-                tickMap.get(tick.getSymbol()).clear();
-                lastBarVolumeMap.put(tick.getSymbol(),bar.getVolume());
-                lastBarPriceMap.put(tick.getSymbol(),prevPrice);
-
-                strategyList.forEach(strategy -> strategy.onBar(bar));
+            if (lastBarPriceMap.containsKey(tick.getSymbol())) {
+                double prevPrice = lastBarPriceMap.get(tick.getSymbol());
+                if (Math.abs(prevPrice - lastPrice) > prevPrice * range) {
+                    Bar bar = buildBar(tickMap.get(tick.getSymbol()));
+                    tickMap.get(tick.getSymbol()).clear();
+                    lastBarVolumeMap.put(tick.getSymbol(), bar.getVolume());
+                    lastBarPriceMap.put(tick.getSymbol(), bar.getClose());
+                    strategyList.forEach(strategy -> strategy.onBar(bar));
+                }
+            } else {
+                lastBarPriceMap.put(tick.getSymbol(), lastPrice);
             }
         }
     }
@@ -134,7 +146,7 @@ public class RenkoDispatcher implements LifeCycle {
         }
 
         //创建mBar的文件夹
-        File mBarDir = new File(mBarPath);
+        File mBarDir = new File(pc05BarPath);
         if(!mBarDir.exists()) {
             mBarDir.mkdirs();
         }
@@ -142,6 +154,9 @@ public class RenkoDispatcher implements LifeCycle {
 
         //加载当前交易日下最后一次的成交量
         initLastVolumes();
+
+        //加载当前交易日下最后一次的价格
+        initLastBarPrices();
 
         this.init = true;
 
@@ -226,17 +241,29 @@ public class RenkoDispatcher implements LifeCycle {
 
     private void initLastVolumes(){
         String tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
-        String filePath = mBarPath + File.separator + tradingDay;
-        Map<String/*localSymbol*/,List<Bar>> mBarMap =  FileUtils.loadAll(filePath);
-        if(MapUtils.isEmpty( mBarMap)){
+        Map<String/*localSymbol*/,List<Bar>> pc05BarMap =  FileUtils.loadAll(pc05BarPath);
+        if(MapUtils.isEmpty( pc05BarMap)){
             return;
         }
 
-        mBarMap.forEach((localSymbol,mBars)->{
-            if(CollectionUtils.isEmpty(mBars)){return;}
-            Bar last = mBars.getLast();
+        pc05BarMap.forEach((localSymbol,pc05Bars)->{
+            if(CollectionUtils.isEmpty(pc05Bars)){return;}
+            Bar last = pc05Bars.getLast();
             lastBarVolumeMap.put(last.getSymbol(),last.getVolume());
         });
+    }
 
+    private void initLastBarPrices(){
+        String tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
+        Map<String/*localSymbol*/,List<Bar>> pc05BarMap =  FileUtils.loadAll(pc05BarPath);
+        if(MapUtils.isEmpty( pc05BarMap)){
+            return;
+        }
+
+        pc05BarMap.forEach((localSymbol,pc05Bars)->{
+            if(CollectionUtils.isEmpty(pc05Bars)){return;}
+            Bar last = pc05Bars.getLast();
+            lastBarPriceMap.put(last.getSymbol(),last.getClose());
+        });
     }
 }
