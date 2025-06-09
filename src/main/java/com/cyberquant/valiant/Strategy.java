@@ -6,7 +6,7 @@ import java.util.List;
 
 public interface Strategy extends LifeCycle{
 
-    default void onTicket(Ticket ticket) {}
+    default void onTick(Tick tick) {}
 
     default void onBar(Bar bar) {}
 

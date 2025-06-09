@@ -21,13 +21,15 @@ import static com.cyberquant.valiant.utils.SymbolUtils.product;
 @Slf4j
 public class DataCollector implements Strategy {
 
-    private String dBarPath;
+    private String dataDir;
+
+    private String pcBarPath;
 
     private final List<String> symbols = new ArrayList<>();
 
     @Override
     public void init() {
-        dBarPath = checkDir();
+        dataDir = checkDir();
         App.instance().action().subscribe(symbols);
         log.info("DataCollector init success");
     }
@@ -35,15 +37,19 @@ public class DataCollector implements Strategy {
     @Override
     public void onBar(Bar bar) {
 
-        if (bar.getInterval() != Interval.DAY) {
-            return;
+        if (bar.getType() == BarType.DAY) {
+            String symbol = bar.getSymbol(); // 获取合约代码
+            String exchangeCode = bar.getExchange().name(); // 获取交易所名称
+            Path path = Paths.get(dataDir + "/dBar", localSymbol(symbol, exchangeCode) + ".csv");
+            FileUtils.append(path.toString(), bar);
         }
 
-        String symbol = bar.getSymbol(); // 获取合约代码
-        String exchangeCode = bar.getExchange().name(); // 获取交易所名称
-
-        Path path = Paths.get(dBarPath, localSymbol(symbol, exchangeCode) + ".csv");
-        FileUtils.append(path.toString(), bar);
+        if (bar.getType() == BarType.PRICE_CHANGE_05) {
+            String symbol = bar.getSymbol(); // 获取合约代码
+            String exchangeCode = bar.getExchange().name(); // 获取交易所名称
+            Path path = Paths.get(dataDir + "/pc05Bar", localSymbol(symbol, exchangeCode) + ".csv");
+            FileUtils.append(path.toString(), bar);
+        }
     }
 
     @Override
@@ -55,12 +61,7 @@ public class DataCollector implements Strategy {
     }
 
     private String checkDir() {
-        String defaultPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + App.instance().name() + File.separator + "data" + File.separator + "dBar";
-        String path = Optional.ofNullable(App.instance())
-                .map(App::config)
-                .map(c -> (String) c.getByPath("dBarPath"))
-                .orElse(defaultPath);
-
+        String path = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + App.instance().name() + File.separator + "data";
         Path dirPath = Paths.get(path);
 
         try {

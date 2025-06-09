@@ -1,0 +1,242 @@
+package com.cyberquant.valiant.tool;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
+import com.cyberquant.gallant.CThostFtdcDepthMarketDataField;
+import com.cyberquant.valiant.App;
+import com.cyberquant.valiant.LifeCycle;
+import com.cyberquant.valiant.Strategy;
+import com.cyberquant.valiant.type.Bar;
+import com.cyberquant.valiant.type.BarType;
+import com.cyberquant.valiant.type.Interval;
+import com.cyberquant.valiant.type.Tick;
+import com.cyberquant.valiant.utils.FileUtils;
+import com.cyberquant.valiant.utils.TimeUtils;
+import com.google.common.collect.Lists;
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.collections4.MapUtils;
+
+import java.io.File;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.util.*;
+import java.util.concurrent.*;
+
+import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
+
+
+@Slf4j
+public class RenkoDispatcher implements LifeCycle {
+
+
+    private boolean init = false;
+
+    //每波动0.5%,生成一个bar
+    private final double range = 0.005;
+
+    private final List<Strategy> strategyList;
+
+    private final Map<String/*symbol*/, List<Tick>> tickMap = new ConcurrentHashMap<>();
+
+    //每次接收到行情时写入
+    private final Map<String/*symbol*/, Tick> lastTickMap = new ConcurrentHashMap<>();
+
+    //服务初始化和生成新bar的时候写入
+    private final Map<String/*symbol*/,Double> lastBarPriceMap = new ConcurrentHashMap<>();
+
+    //服务初始化时写入
+    private final Map<String/*symbol*/,Integer> lastBarVolumeMap = new ConcurrentHashMap<>();
+
+    private final Map<String, Object> lockMap = new ConcurrentHashMap<>();
+
+    private ExecutorService dispatchExecutor;
+
+    private final String mBarPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + App.instance().name() + File.separator + "data" + File.separator + "mBar";
+
+
+    public RenkoDispatcher(List<Strategy> strategyList) {
+        this.strategyList = strategyList;
+    }
+
+    public void onTick(Tick tick) {
+
+        LocalTime now = LocalTime.now();
+        LocalTime tickTime = tick.getTime().toLocalTime();
+        /*
+         * 数据更新时间戳是非交易时间，而且毫秒时间戳也不正常。
+         * 一般在开盘前提前登陆都会收到这样的垃圾数据，
+         * 是因为CTP初始化时会先导入一条行情数据。
+         * 有时日盘连上会重新再收到一次夜盘的行情数据，是因为CTP日盘初始化时会将夜盘的数据重新跑一遍，所以还会再推一遍夜盘行情数据。
+         * 这些都是垃圾数据，需要清洗掉
+         */
+        if(Math.abs(tickTime.toSecondOfDay() - now.toSecondOfDay()) > 60) {
+            //无效数据，忽略之
+            return;
+        }
+
+        /*
+         * 开盘集合竞价阶段，也会传过来tick，但是这些tick实际上没有成交量，
+         * 也需要将其过滤掉
+         */
+        if(tick.getVolume()<=0){
+            //无效数据，忽略之
+            return;
+        }
+
+
+        Object lock = lockMap.computeIfAbsent(tick.getSymbol(), s -> new Object());
+        synchronized (lock) {
+            Tick lastTick = lastTickMap.get(tick.getSymbol());
+            //bug fix:相差一秒内就算，以兼容服务器重启的情况。在低成交的情况下，也是可以兼容的。
+            if (lastTick != null && Duration.between(tick.getTime(), lastTick.getTime()).toSeconds() < 1) {
+                tick.setPriVolume(lastTick.getVolume());
+            }
+            lastTickMap.put(tick.getSymbol(), tick);
+
+            if (tickMap.containsKey(tick.getSymbol())) {
+                tickMap.get(tick.getSymbol()).add(tick);
+            } else {
+                List<Tick> ticks = Lists.newLinkedList();
+                ticks.add(tick);
+                tickMap.put(tick.getSymbol(), ticks);
+            }
+
+            double lastPrice = tick.getLastPrice();
+            double prevPrice = lastBarPriceMap.getOrDefault(tick.getSymbol(),lastPrice);
+            if (Math.abs(prevPrice - lastPrice) > prevPrice * range) {
+                Bar bar = buildBar(tickMap.get(tick.getSymbol()));
+                tickMap.get(tick.getSymbol()).clear();
+                lastBarVolumeMap.put(tick.getSymbol(),bar.getVolume());
+                lastBarPriceMap.put(tick.getSymbol(),prevPrice);
+
+                strategyList.forEach(strategy -> strategy.onBar(bar));
+            }
+        }
+    }
+
+    public void dispatch(CThostFtdcDepthMarketDataField rawData) {
+        if (!init) {
+            return;
+        }
+        dispatchExecutor.submit(() -> {
+            Tick tick = new Tick(JSONObject.from(rawData));
+            onTick(tick);
+        });
+    }
+
+    @Override
+    public void init() {
+        if (init) {
+            return;
+        }
+
+        //创建mBar的文件夹
+        File mBarDir = new File(mBarPath);
+        if(!mBarDir.exists()) {
+            mBarDir.mkdirs();
+        }
+        dispatchExecutor = initDispatchExecutor();
+
+        //加载当前交易日下最后一次的成交量
+        initLastVolumes();
+
+        this.init = true;
+
+    }
+
+    private ExecutorService initDispatchExecutor() {
+        ThreadFactory threadFactory = new ThreadFactoryBuilder()
+                .setNameFormat("dispatch-pool-%d")
+                .setUncaughtExceptionHandler((t, e) -> log.error("dispatch exception", e)).build();
+
+        int corePoolSize = Runtime.getRuntime().availableProcessors();
+        int maximumPoolSize = corePoolSize * 2 + 1;
+        return new ThreadPoolExecutor(corePoolSize, maximumPoolSize, 300, TimeUnit.SECONDS, new LinkedBlockingDeque<>(), threadFactory);
+    }
+
+    @Override
+    public void destroy() {
+        if(dispatchExecutor != null) {
+            dispatchExecutor.shutdown();
+        }
+
+        tickMap.clear();
+        lastTickMap.clear();
+        lastBarVolumeMap.clear();
+        lockMap.clear();
+
+        log.info("Dispatcher destroy success");
+    }
+
+    private Bar buildBar(List<Tick> ticks) {
+        if (CollectionUtils.isEmpty(ticks)) {
+            return null;
+        }
+        Bar bar = new Bar();
+        bar.setTime(LocalDateTime.now());
+        bar.setType(BarType.PRICE_CHANGE_05);
+        Tick first = ticks.getFirst();
+        Tick last = ticks.getLast();
+        bar.setTradingDay(first.getTradingDay());
+        bar.setSymbol(first.getSymbol());
+        bar.setExchange(first.getExchange());
+        bar.setOpen(first.getLastPrice());
+        bar.setClose(last.getLastPrice());
+
+        int openInterest = last.getOpenInterest();
+        bar.setOpenInterest(openInterest);
+        //注意，因为这里计算的原因，尽量不要盘中启动。
+        int priVolume = first.getPriVolume();
+        if(priVolume == 0) {
+            //尝试获取当前交易日的最后一分钟的交易量
+            String localSymbol = localSymbol(first.getSymbol(),first.getExchange().name());
+            priVolume = lastBarVolumeMap.getOrDefault(localSymbol,0);
+        }
+
+        int volume = last.getVolume() - priVolume;
+        bar.setVolume(volume);
+        double high = first.getLastPrice();
+        double low = first.getLastPrice();
+        for (Tick tick : ticks) {
+            if (tick.getLastPrice() > high) {
+                high = tick.getLastPrice();
+            }
+            if (tick.getLastPrice() < low) {
+                low = tick.getLastPrice();
+            }
+        }
+        bar.setHigh(high);
+        bar.setLow(low);
+
+
+        double avg = (bar.getOpen() + bar.getHigh() + bar.getLow() + bar.getClose()) / 4;
+        double dev = avg * 0.1;
+        boolean outlier = Math.abs(bar.getOpen() - avg) > dev
+                || Math.abs(bar.getHigh() - avg) > dev
+                || Math.abs(bar.getLow() - avg) > dev
+                || Math.abs(bar.getClose() - avg) > dev;
+        if (outlier) {
+            log.error("outlier price bar:{},ticks:{}", JSON.toJSONString(bar), JSON.toJSONString(ticks));
+        }
+        return bar;
+    }
+
+    private void initLastVolumes(){
+        String tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
+        String filePath = mBarPath + File.separator + tradingDay;
+        Map<String/*localSymbol*/,List<Bar>> mBarMap =  FileUtils.loadAll(filePath);
+        if(MapUtils.isEmpty( mBarMap)){
+            return;
+        }
+
+        mBarMap.forEach((localSymbol,mBars)->{
+            if(CollectionUtils.isEmpty(mBars)){return;}
+            Bar last = mBars.getLast();
+            lastBarVolumeMap.put(last.getSymbol(),last.getVolume());
+        });
+
+    }
+}

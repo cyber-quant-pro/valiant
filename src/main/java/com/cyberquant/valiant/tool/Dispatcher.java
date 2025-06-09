@@ -7,8 +7,9 @@ import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.Strategy;
 import com.cyberquant.valiant.type.Bar;
+import com.cyberquant.valiant.type.BarType;
 import com.cyberquant.valiant.type.Interval;
-import com.cyberquant.valiant.type.Ticket;
+import com.cyberquant.valiant.type.Tick;
 import com.cyberquant.valiant.utils.FileUtils;
 import com.cyberquant.valiant.utils.ThreadUtils;
 import com.cyberquant.valiant.utils.TimeUtils;
@@ -26,12 +27,11 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.stream.Collectors;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
 
 /**
- * 功能：分发ticket/合成Bar并分发
+ * 功能：分发tick/合成Bar并分发
  */
 @Slf4j
 public class Dispatcher implements LifeCycle {
@@ -40,10 +40,10 @@ public class Dispatcher implements LifeCycle {
 
     private final List<Strategy> strategyList;
 
-    private final Map<String/*symbol*/, List<Ticket>> ticketMap = new ConcurrentHashMap<>();
+    private final Map<String/*symbol*/, List<Tick>> tickMap = new ConcurrentHashMap<>();
 
     //每次接收到行情时写入
-    private final Map<String/*symbol*/,Ticket> lastTicketMap = new ConcurrentHashMap<>();
+    private final Map<String/*symbol*/, Tick> lastTickMap = new ConcurrentHashMap<>();
 
     //服务初始化时写入
     private final Map<String/*symbol*/,Integer> lastVolumeMap = new ConcurrentHashMap<>();
@@ -63,10 +63,10 @@ public class Dispatcher implements LifeCycle {
         this.strategyList = strategyList;
     }
 
-    public void onTicket(Ticket ticket) {
+    public void onTick(Tick tick) {
 
         LocalTime now = LocalTime.now();
-        LocalTime ticketTime = ticket.getTime().toLocalTime();
+        LocalTime tickTime = tick.getTime().toLocalTime();
         /*
          * 数据更新时间戳是非交易时间，而且毫秒时间戳也不正常。
          * 一般在开盘前提前登陆都会收到这样的垃圾数据，
@@ -74,38 +74,38 @@ public class Dispatcher implements LifeCycle {
          * 有时日盘连上会重新再收到一次夜盘的行情数据，是因为CTP日盘初始化时会将夜盘的数据重新跑一遍，所以还会再推一遍夜盘行情数据。
          * 这些都是垃圾数据，需要清洗掉
          */
-        if(Math.abs(ticketTime.toSecondOfDay() - now.toSecondOfDay()) > 60) {
+        if(Math.abs(tickTime.toSecondOfDay() - now.toSecondOfDay()) > 60) {
             //无效数据，忽略之
             return;
         }
 
         /*
-         * 开盘集合竞价阶段，也会传过来ticket，但是这些ticket实际上没有成交量，
+         * 开盘集合竞价阶段，也会传过来tick，但是这些tick实际上没有成交量，
          * 也需要将其过滤掉
          */
-        if(ticket.getVolume()<=0){
+        if(tick.getVolume()<=0){
             //无效数据，忽略之
             return;
         }
 
 
-        Object lock = lockMap.computeIfAbsent(ticket.getSymbol(), s -> new Object());
+        Object lock = lockMap.computeIfAbsent(tick.getSymbol(), s -> new Object());
         synchronized (lock) {
-            Ticket lastTicket = lastTicketMap.get(ticket.getSymbol());
+            Tick lastTick = lastTickMap.get(tick.getSymbol());
             //bug fix:相差一秒内就算，以兼容服务器重启的情况。在低成交的情况下，也是可以兼容的。
-            if (lastTicket != null && Duration.between(ticket.getTime(), lastTicket.getTime()).toSeconds() < 1) {
-                ticket.setPriVolume(lastTicket.getVolume());
+            if (lastTick != null && Duration.between(tick.getTime(), lastTick.getTime()).toSeconds() < 1) {
+                tick.setPriVolume(lastTick.getVolume());
             }
-            lastTicketMap.put(ticket.getSymbol(), ticket);
+            lastTickMap.put(tick.getSymbol(), tick);
 
-            strategyList.forEach(strategy -> strategy.onTicket(ticket));
+            strategyList.forEach(strategy -> strategy.onTick(tick));
 
-            if (ticketMap.containsKey(ticket.getSymbol())) {
-                ticketMap.get(ticket.getSymbol()).add(ticket);
+            if (tickMap.containsKey(tick.getSymbol())) {
+                tickMap.get(tick.getSymbol()).add(tick);
             } else {
-                List<Ticket> tickets = Lists.newLinkedList();
-                tickets.add(ticket);
-                ticketMap.put(ticket.getSymbol(), tickets);
+                List<Tick> ticks = Lists.newLinkedList();
+                ticks.add(tick);
+                tickMap.put(tick.getSymbol(), ticks);
             }
         }
     }
@@ -115,8 +115,8 @@ public class Dispatcher implements LifeCycle {
             return;
         }
         dispatchExecutor.submit(() -> {
-            Ticket ticket = new Ticket(JSONObject.from(rawData));
-            onTicket(ticket);
+            Tick tick = new Tick(JSONObject.from(rawData));
+            onTick(tick);
         });
     }
 
@@ -136,34 +136,34 @@ public class Dispatcher implements LifeCycle {
                     List<Bar> batch = Lists.newArrayList();
 
                     //1.构建bar
-                    for (String symbol : ticketMap.keySet()) {
-                        List<Ticket> tickets = ticketMap.get(symbol);
-                        if (CollectionUtils.isEmpty(tickets)) {
+                    for (String symbol : tickMap.keySet()) {
+                        List<Tick> ticks = tickMap.get(symbol);
+                        if (CollectionUtils.isEmpty(ticks)) {
                             continue;
                         }
                         Object lock = lockMap.computeIfAbsent(symbol, s -> new Object());
                         synchronized (lock) {
 
                             //分离出前一分钟的
-                            List<Ticket> preMinuteTickets = Lists.newLinkedList();
-                            List<Ticket> rest = Lists.newLinkedList();
-                            for (Ticket ticket : tickets) {
-                                if (ticket.getTime().isBefore(endTime)) {
-                                    preMinuteTickets.add(ticket);
+                            List<Tick> preMinuteTicks = Lists.newLinkedList();
+                            List<Tick> rest = Lists.newLinkedList();
+                            for (Tick tick : ticks) {
+                                if (tick.getTime().isBefore(endTime)) {
+                                    preMinuteTicks.add(tick);
                                 } else {
-                                    rest.add(ticket);
+                                    rest.add(tick);
                                 }
                             }
 
                             //构造分钟bar
-                            Bar mBar = buildBar(preMinuteTickets);
+                            Bar mBar = buildBar(preMinuteTicks);
                             if (mBar == null) {
                                 continue;
                             }
 
                             batch.add(mBar);
 
-                            ticketMap.put(symbol, rest);
+                            tickMap.put(symbol, rest);
                         }
                     }
 
@@ -248,7 +248,7 @@ public class Dispatcher implements LifeCycle {
                         futures.add(ioExecutor.submit(() -> {
                             List<Bar> mBars = FileUtils.load(p);
                             List<Bar> bars = mBars.stream().filter(b -> b.getTime().getHour() == startTime.getHour()).toList();
-                            return buildBar(bars, Interval.HOUR);
+                            return buildBar(bars, BarType.HOUR);
                         }));
                     }
                     List<Bar> batch = ThreadUtils.waitResult(futures).stream().filter(Objects::nonNull).toList();
@@ -319,7 +319,7 @@ public class Dispatcher implements LifeCycle {
                     for (String p : tradingDayPath) {
                         futures.add(ioExecutor.submit(() -> {
                             List<Bar> mBars = FileUtils.load(p);
-                            return buildBar(mBars, Interval.DAY);
+                            return buildBar(mBars, BarType.DAY);
                         }));
                     }
                     List<Bar> batch = ThreadUtils.waitResult(futures).stream().filter(Objects::nonNull).toList();
@@ -392,7 +392,7 @@ public class Dispatcher implements LifeCycle {
                     for (String p : tradingDayPath) {
                         futures.add(ioExecutor.submit(() -> {
                             List<Bar> mBars = FileUtils.load(p);
-                            return buildBar(mBars, Interval.TAIL);
+                            return buildBar(mBars, BarType.TAIL);
                         }));
                     }
                     List<Bar> batch = ThreadUtils.waitResult(futures).stream().filter(Objects::nonNull).toList();
@@ -504,23 +504,23 @@ public class Dispatcher implements LifeCycle {
             dispatchExecutor.shutdown();
         }
 
-        ticketMap.clear();
-        lastTicketMap.clear();
+        tickMap.clear();
+        lastTickMap.clear();
         lastVolumeMap.clear();
         lockMap.clear();
 
         log.info("Dispatcher destroy success");
     }
 
-    private Bar buildBar(List<Ticket> tickets) {
-        if (CollectionUtils.isEmpty(tickets)) {
+    private Bar buildBar(List<Tick> ticks) {
+        if (CollectionUtils.isEmpty(ticks)) {
             return null;
         }
         Bar bar = new Bar();
         bar.setTime(LocalDateTime.now());
-        bar.setInterval(Interval.MINUTE);
-        Ticket first = tickets.getFirst();
-        Ticket last = tickets.getLast();
+        bar.setType(BarType.MINUTE);
+        Tick first = ticks.getFirst();
+        Tick last = ticks.getLast();
         bar.setTradingDay(first.getTradingDay());
         bar.setSymbol(first.getSymbol());
         bar.setExchange(first.getExchange());
@@ -541,12 +541,12 @@ public class Dispatcher implements LifeCycle {
         bar.setVolume(volume);
         double high = first.getLastPrice();
         double low = first.getLastPrice();
-        for (Ticket ticket : tickets) {
-            if (ticket.getLastPrice() > high) {
-                high = ticket.getLastPrice();
+        for (Tick tick : ticks) {
+            if (tick.getLastPrice() > high) {
+                high = tick.getLastPrice();
             }
-            if (ticket.getLastPrice() < low) {
-                low = ticket.getLastPrice();
+            if (tick.getLastPrice() < low) {
+                low = tick.getLastPrice();
             }
         }
         bar.setHigh(high);
@@ -560,18 +560,18 @@ public class Dispatcher implements LifeCycle {
                 || Math.abs(bar.getLow() - avg) > dev
                 || Math.abs(bar.getClose() - avg) > dev;
         if (outlier) {
-            log.error("outlier price bar:{},tickets:{}", JSON.toJSONString(bar), JSON.toJSONString(tickets));
+            log.error("outlier price bar:{},ticks:{}", JSON.toJSONString(bar), JSON.toJSONString(ticks));
         }
         return bar;
     }
 
-    private Bar buildBar(List<Bar> bars,Interval interval) {
+    private Bar buildBar(List<Bar> bars,BarType type) {
         if (CollectionUtils.isEmpty(bars)) {
             return null;
         }
         Bar bar = new Bar();
         bar.setTime(LocalDateTime.now());
-        bar.setInterval(interval);
+        bar.setType(type);
         Bar first = bars.getFirst();
         Bar last = bars.getLast();
         bar.setTradingDay(first.getTradingDay());

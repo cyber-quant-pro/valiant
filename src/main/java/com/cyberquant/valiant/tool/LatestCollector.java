@@ -2,10 +2,7 @@ package com.cyberquant.valiant.tool;
 
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.Strategy;
-import com.cyberquant.valiant.type.Bar;
-import com.cyberquant.valiant.type.Contract;
-import com.cyberquant.valiant.type.Interval;
-import com.cyberquant.valiant.type.Product;
+import com.cyberquant.valiant.type.*;
 import com.cyberquant.valiant.utils.FileUtils;
 import lombok.extern.slf4j.Slf4j;
 
@@ -44,7 +41,7 @@ public class LatestCollector implements Strategy {
 
     @Override
     public void onBar(Bar bar) {
-        if (bar.getInterval() != Interval.DAY) {
+        if (bar.getType() != BarType.DAY) {
             return;
         }
 

@@ -1,6 +1,7 @@
 package com.cyberquant.valiant.utils;
 
 import com.cyberquant.valiant.type.Bar;
+import com.cyberquant.valiant.type.BarType;
 import com.cyberquant.valiant.type.Exchange;
 import com.cyberquant.valiant.type.Interval;
 import com.google.common.collect.Lists;
@@ -58,7 +59,7 @@ public class FileUtils {
                     bar.setOpenInterest((int) Double.parseDouble(values[fieldLoc.get("openInterest")]));
                     bar.setSymbol(SymbolUtils.symbol(localSymbol));
                     bar.setExchange(Exchange.valueOf(SymbolUtils.exchange(localSymbol)));
-                    bar.setInterval(Interval.DAY);
+                    bar.setType(BarType.DAY);
                     bars.add(bar);
                 }
                 lineNumber++;

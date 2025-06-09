@@ -1,7 +1,6 @@
 package com.cyberquant.valiant.type;
 
 
-import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.utils.SymbolUtils;
@@ -15,7 +14,6 @@ import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 
-import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 
@@ -27,7 +25,7 @@ import java.time.format.DateTimeParseException;
 @Builder
 @Data
 @Slf4j
-public class Ticket {
+public class Tick {
 
     private String tradingDay;
 
@@ -52,7 +50,7 @@ public class Ticket {
     private int volume = 0;
 
     /**
-     * 上一个ticket的成交量,默认为0
+     * 上一个tick的成交量,默认为0
      */
     private int priVolume = 0;
 
@@ -222,7 +220,7 @@ public class Ticket {
     private double askVolume5 = 0;
 
 
-    public Ticket(JSONObject data) {
+    public Tick(JSONObject data) {
         try {
 
             symbol = data.getString("instrumentID");
@@ -270,9 +268,9 @@ public class Ticket {
             openPrice = data.getDouble("openPrice");
             highPrice = data.getDouble("highestPrice");
             lowPrice = data.getDouble("lowestPrice");
-//            ticket.setClosePrice(field.getClosePrice());
+//            tick.setClosePrice(field.getClosePrice());
             settlementPrice = data.getDouble("settlementPrice");
-//            ticket.setCurrDelta(field.getCurrDelta());
+//            tick.setCurrDelta(field.getCurrDelta());
             averagePrice = data.getDouble("averagePrice");
             bidPrice1 = data.getDouble("bidPrice1");
             bidPrice2 = data.getDouble("bidPrice2");
@@ -299,27 +297,27 @@ public class Ticket {
             preOpenInterest = data.getDouble("preOpenInterest").intValue();
             limitUp = data.getDouble("upperLimitPrice");
             limitDown = data.getDouble("lowerLimitPrice");
-//            ticket.setPreDelta(field.getPreDelta());
-//            ticket.setBandingUpperPrice(field.getBandingUpperPrice());
-//            ticket.setBandingLowerPrice(field.getBandingLowerPrice());
-//            ticket.setReserve1(field.getReserve1());
-//            ticket.setReserve2(field.getReserve2());
+//            tick.setPreDelta(field.getPreDelta());
+//            tick.setBandingUpperPrice(field.getBandingUpperPrice());
+//            tick.setBandingLowerPrice(field.getBandingLowerPrice());
+//            tick.setReserve1(field.getReserve1());
+//            tick.setReserve2(field.getReserve2());
         } catch (Exception e) {
-            log.error("parse ticket error", e);
-            log.error("parse ticket error,data:{},error:{}", data, e.getMessage());
+            log.error("parse tick error", e);
+            log.error("parse tick error,data:{},error:{}", data, e.getMessage());
         }
     }
 
 
     // 构造函数（仅包含必填字段，其他使用默认值）
-    public Ticket(LocalDateTime time, String symbol, Exchange exchange) {
+    public Tick(LocalDateTime time, String symbol, Exchange exchange) {
         this.time = time;
         this.symbol = symbol;
         this.exchange = exchange;
     }
 
     // 全字段构造函数（可选）
-    public Ticket(LocalDateTime time, String symbol, Exchange exchange, int volume, double lastPrice, double limitUp, double limitDown, int openInterest, double averagePrice, double settlementPrice, double preSettlementPrice, int preOpenInterest, double openPrice, double highPrice, double lowPrice, double preClose, double turnover, double bidPrice1, double bidPrice2, double bidPrice3, double bidPrice4, double bidPrice5, double askPrice1, double askPrice2, double askPrice3, double askPrice4, double askPrice5, double bidVolume1, double bidVolume2, double bidVolume3, double bidVolume4, double bidVolume5, double askVolume1, double askVolume2, double askVolume3, double askVolume4, double askVolume5) {
+    public Tick(LocalDateTime time, String symbol, Exchange exchange, int volume, double lastPrice, double limitUp, double limitDown, int openInterest, double averagePrice, double settlementPrice, double preSettlementPrice, int preOpenInterest, double openPrice, double highPrice, double lowPrice, double preClose, double turnover, double bidPrice1, double bidPrice2, double bidPrice3, double bidPrice4, double bidPrice5, double askPrice1, double askPrice2, double askPrice3, double askPrice4, double askPrice5, double bidVolume1, double bidVolume2, double bidVolume3, double bidVolume4, double bidVolume5, double askVolume1, double askVolume2, double askVolume3, double askVolume4, double askVolume5) {
         this.time = time;
         this.symbol = symbol;
         this.exchange = exchange;

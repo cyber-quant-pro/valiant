@@ -26,7 +26,7 @@ public class Bar {
 
     private int openInterest;
 
-    private Interval interval;
+    private BarType type;
 
     private String tradingDay;
 

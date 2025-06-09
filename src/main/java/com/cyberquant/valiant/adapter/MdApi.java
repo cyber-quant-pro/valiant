@@ -5,6 +5,7 @@ import com.cyberquant.gallant.*;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.tool.Dispatcher;
+import com.cyberquant.valiant.tool.RenkoDispatcher;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import lombok.SneakyThrows;
@@ -37,13 +38,15 @@ public class MdApi implements LifeCycle {
     private final ConcurrentHashMap<Integer, CompletableFuture<String>> futures = new ConcurrentHashMap<>();
 
     private CThostFtdcMdApi api;
-    private CtpTicketCallback spi;
+    private CtpTickCallback spi;
 
     private JSONObject connectInfo;
 
     private final Set<String> subscribed = Sets.newHashSet();
 
     private Dispatcher dispatcher;
+
+    private RenkoDispatcher renkoDispatcher;
 
 
     public MdApi(App app) {
@@ -61,7 +64,7 @@ public class MdApi implements LifeCycle {
         mdLibPath.ifPresent(System::load);
 
         api = CThostFtdcMdApi.CreateFtdcMdApi();
-        spi = new CtpTicketCallback(api);
+        spi = new CtpTickCallback(api);
         api.RegisterSpi(spi);
 
         log.info("md address:{}", connectInfo.getString("mdAddress"));
@@ -89,6 +92,9 @@ public class MdApi implements LifeCycle {
     public void startDispatch(){
         dispatcher = new Dispatcher(app.strategyList());
         dispatcher.init();
+
+        renkoDispatcher = new RenkoDispatcher(app.strategyList());
+        renkoDispatcher.init();
     }
 
 
@@ -169,11 +175,11 @@ public class MdApi implements LifeCycle {
     }
 
 
-    private class CtpTicketCallback extends CThostFtdcMdSpi {
+    private class CtpTickCallback extends CThostFtdcMdSpi {
 
         private final CThostFtdcMdApi api;
 
-        CtpTicketCallback(CThostFtdcMdApi api) {
+        CtpTickCallback(CThostFtdcMdApi api) {
             this.api = api;
         }
 
@@ -209,8 +215,13 @@ public class MdApi implements LifeCycle {
 
             try {
                 if (pDepthMarketData != null) {
+
                     if (dispatcher != null) {
                         dispatcher.dispatch(pDepthMarketData);
+                    }
+
+                    if(renkoDispatcher != null) {
+                        renkoDispatcher.dispatch(pDepthMarketData);
                     }
                 } else {
                     log.error("NULL obj");
