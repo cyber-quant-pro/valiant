@@ -208,8 +208,6 @@ public class RenkoDispatcher implements LifeCycle {
         }
 
         tickMap.clear();
-        lastTickMap.clear();
-        lastBarVolumeMap.clear();
         lockMap.clear();
 
         log.info("Dispatcher destroy success");

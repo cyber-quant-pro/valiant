@@ -514,8 +514,6 @@ public class Dispatcher implements LifeCycle {
         }
 
         tickMap.clear();
-        lastTickMap.clear();
-        lastVolumeMap.clear();
         lockMap.clear();
 
         log.info("Dispatcher destroy success");

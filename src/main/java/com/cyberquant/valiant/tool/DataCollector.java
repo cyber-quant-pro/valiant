@@ -22,13 +22,14 @@ import static com.cyberquant.valiant.utils.SymbolUtils.product;
 @Slf4j
 public class DataCollector implements Strategy {
 
-    private final String dataDir = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + App.instance().name() + File.separator + "data";
+    private String dataDir;
 
     private final List<String> symbols = new ArrayList<>();
 
     @SneakyThrows
     @Override
     public void init() {
+        dataDir = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + App.instance().name() + File.separator + "data";
         Files.createDirectories(Paths.get(dataDir + "/dBar"));
         App.instance().action().subscribe(symbols);
         log.info("DataCollector init success");
