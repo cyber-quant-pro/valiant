@@ -19,6 +19,8 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
 
 import java.io.File;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -53,6 +55,8 @@ public class RenkoDispatcher implements LifeCycle {
     private final Map<String, Object> lockMap = new ConcurrentHashMap<>();
 
     private ExecutorService dispatchExecutor;
+
+    private ExecutorService ioExecutor;
 
     private final String pc05BarPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + App.instance().name() + File.separator + "data" + File.separator + "pc05Bar";
 
@@ -117,11 +121,22 @@ public class RenkoDispatcher implements LifeCycle {
             if (lastBarPriceMap.containsKey(tick.getSymbol())) {
                 double prevPrice = lastBarPriceMap.get(tick.getSymbol());
                 if (Math.abs(prevPrice - lastPrice) > prevPrice * range) {
+                    //1.构建bar
                     Bar bar = buildBar(tickMap.get(tick.getSymbol()));
                     tickMap.get(tick.getSymbol()).clear();
                     lastBarVolumeMap.put(tick.getSymbol(), bar.getVolume());
                     lastBarPriceMap.put(tick.getSymbol(), bar.getClose());
+
+                    //2.分发bar
                     strategyList.forEach(strategy -> strategy.onBar(bar));
+
+                    //3.将bar写回至文件
+                    String symbol = bar.getSymbol();
+                    String exchangeCode = bar.getExchange().name();
+                    ioExecutor.submit(() -> {
+                        Path path = Paths.get(pc05BarPath, localSymbol(symbol, exchangeCode) + ".csv");
+                        FileUtils.append(path.toString(), bar);
+                    });
                 }
             } else {
                 lastBarPriceMap.put(tick.getSymbol(), lastPrice);
@@ -151,6 +166,7 @@ public class RenkoDispatcher implements LifeCycle {
             mBarDir.mkdirs();
         }
         dispatchExecutor = initDispatchExecutor();
+        ioExecutor = initIoExecutor();
 
         //加载当前交易日下最后一次的成交量
         initLastVolumes();
@@ -164,7 +180,7 @@ public class RenkoDispatcher implements LifeCycle {
 
     private ExecutorService initDispatchExecutor() {
         ThreadFactory threadFactory = new ThreadFactoryBuilder()
-                .setNameFormat("dispatch-pool-%d")
+                .setNameFormat("renko-dispatch-pool-%d")
                 .setUncaughtExceptionHandler((t, e) -> log.error("dispatch exception", e)).build();
 
         int corePoolSize = Runtime.getRuntime().availableProcessors();
@@ -172,10 +188,23 @@ public class RenkoDispatcher implements LifeCycle {
         return new ThreadPoolExecutor(corePoolSize, maximumPoolSize, 300, TimeUnit.SECONDS, new LinkedBlockingDeque<>(), threadFactory);
     }
 
+    private ExecutorService initIoExecutor() {
+        ThreadFactory threadFactory = new ThreadFactoryBuilder()
+                .setNameFormat("renko-io-pool-%d")
+                .setUncaughtExceptionHandler((t, e) -> log.error("io exception", e)).build();
+
+        int corePoolSize = Runtime.getRuntime().availableProcessors();
+        int maximumPoolSize = corePoolSize * 2 + 1;
+        return new ThreadPoolExecutor(corePoolSize,maximumPoolSize,300,TimeUnit.SECONDS,new LinkedBlockingDeque<>(),threadFactory);
+    }
+
     @Override
     public void destroy() {
         if(dispatchExecutor != null) {
             dispatchExecutor.shutdown();
+        }
+        if(ioExecutor != null) {
+            ioExecutor.shutdown();
         }
 
         tickMap.clear();
