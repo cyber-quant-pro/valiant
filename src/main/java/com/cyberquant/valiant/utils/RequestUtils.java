@@ -41,10 +41,16 @@ public class RequestUtils {
     public static CompletableFuture<String> call(CTPRequest request, int requestId) {
         CompletableFuture<String> future = new CompletableFuture<>();
         futures.put(requestId, future);
-        int res = request.execute(requestId);
+        int res = 0;
+        try {
+            res = request.execute(requestId);
+        } catch (Exception e) {
+            futures.remove(requestId);
+            throw new RuntimeException(e);
+        }
         if (res != 0) {
             futures.remove(requestId);
-            future.completeExceptionally(new RuntimeException(errorMsgOf(res)));
+            throw new RuntimeException(errorMsgOf(res));
         }
         return future;
     }
@@ -53,15 +59,16 @@ public class RequestUtils {
     public static CompletableFuture<Void> run(CTPRequest request, int requestId) {
         CompletableFuture future = new CompletableFuture<>();
         futures.put(requestId, future);
-        try{
-            int res = request.execute(requestId);
-            if (res != 0) {
-                futures.remove(requestId);
-                future.completeExceptionally(new RuntimeException(errorMsgOf(res)));
-            }
-        }catch (Exception e){
+        int res = 0;
+        try {
+            res = request.execute(requestId);
+        } catch (Exception e) {
             futures.remove(requestId);
-            future.completeExceptionally(e);
+            throw new RuntimeException(e);
+        }
+        if (res != 0) {
+            futures.remove(requestId);
+            throw new RuntimeException(errorMsgOf(res));
         }
 
         return future;
