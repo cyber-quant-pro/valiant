@@ -119,12 +119,11 @@ public class Dispatcher implements LifeCycle {
         }
     }
 
-    public void dispatch(CThostFtdcDepthMarketDataField rawData) {
+    public void dispatch(Tick tick) {
         if (!init) {
             return;
         }
         dispatchExecutor.submit(() -> {
-            Tick tick = new Tick(JSONObject.from(rawData));
             onTick(tick);
         });
     }

@@ -6,6 +6,7 @@ import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.tool.Dispatcher;
 import com.cyberquant.valiant.tool.RenkoDispatcher;
+import com.cyberquant.valiant.type.Tick;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import lombok.SneakyThrows;
@@ -216,12 +217,13 @@ public class MdApi implements LifeCycle {
             try {
                 if (pDepthMarketData != null) {
 
+                    Tick tick = new Tick(JSONObject.from(pDepthMarketData));
                     if (dispatcher != null) {
-                        dispatcher.dispatch(pDepthMarketData);
+                        dispatcher.dispatch(tick);
                     }
 
                     if(renkoDispatcher != null) {
-                        renkoDispatcher.dispatch(pDepthMarketData);
+                        renkoDispatcher.dispatch(tick);
                     }
                 } else {
                     log.error("NULL obj");
