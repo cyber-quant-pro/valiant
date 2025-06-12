@@ -233,8 +233,7 @@ public class RenkoDispatcher implements LifeCycle {
         int priVolume = first.getPriVolume();
         if(priVolume == 0) {
             //尝试获取当前交易日的最后一分钟的交易量
-            String localSymbol = localSymbol(first.getSymbol(),first.getExchange().name());
-            priVolume = lastBarVolumeMap.getOrDefault(localSymbol,0);
+            priVolume = lastBarVolumeMap.getOrDefault(first.getSymbol(),0);
         }
 
         int volume = last.getVolume() - priVolume;
