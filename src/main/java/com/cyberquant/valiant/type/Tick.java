@@ -52,7 +52,12 @@ public class Tick {
     /**
      * 上一个tick的成交量,默认为0
      */
-    private int priVolume = 0;
+    private int prevVolume = 0;
+
+    /**
+     * 上一个tick的持仓量，默认为0
+     */
+    private int prevOpenInterest = 0;
 
     /**
      * 最新价（当前成交价），默认为 0

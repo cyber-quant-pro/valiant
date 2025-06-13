@@ -50,7 +50,7 @@ public class LatestCollector implements Strategy {
 
         // 从文件中读取现有数据，更新并写回
         Path path = Paths.get(latestDataPath, exchangeCode, product(symbol), localSymbol(symbol, exchangeCode) + ".csv");
-        List<Bar> bars = FileUtils.load(path.toString());
+        List<Bar> bars = FileUtils.load(path.toString(),BarType.DAY);
         bars.add(bar);
         if (bars.size() > MAX_BARS) {
             bars.remove(0);

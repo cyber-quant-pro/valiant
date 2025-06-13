@@ -6,6 +6,7 @@ import com.cyberquant.valiant.adapter.MdApi;
 import com.cyberquant.valiant.adapter.TdApi;
 import com.cyberquant.valiant.tool.AutoScheduler;
 import com.cyberquant.valiant.type.Bar;
+import com.cyberquant.valiant.type.BarType;
 import com.cyberquant.valiant.type.Contract;
 import com.cyberquant.valiant.type.Position;
 import com.cyberquant.valiant.utils.FileUtils;
@@ -228,7 +229,7 @@ public class App implements LifeCycle{
             if(StringUtils.isBlank(dataPath)) {
                 throw new RuntimeException("dataPath is empty");
             }
-            Map<String/*localSymbol*/,List<Bar>> barMap = FileUtils.loadAll(dataPath);
+            Map<String/*localSymbol*/,List<Bar>> barMap = FileUtils.loadAll(dataPath, BarType.DAY);
             if(MapUtils.isEmpty(barMap)) {
                 throw new RuntimeException("data is empty");
             }

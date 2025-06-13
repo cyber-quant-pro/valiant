@@ -1,8 +1,6 @@
 package com.cyberquant.valiant.tool;
 
 import com.alibaba.fastjson2.JSON;
-import com.alibaba.fastjson2.JSONObject;
-import com.cyberquant.gallant.CThostFtdcDepthMarketDataField;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.Strategy;
@@ -46,7 +44,7 @@ public class Dispatcher implements LifeCycle {
     private final Map<String/*symbol*/, Tick> lastTickMap = new ConcurrentHashMap<>();
 
     //服务初始化时写入
-    private final Map<String/*symbol*/,Integer> lastVolumeMap = new ConcurrentHashMap<>();
+    private final Map<String/*symbol*/,Bar> lastMBarMap = new ConcurrentHashMap<>();
 
     private final Map<String, Object> lockMap = new ConcurrentHashMap<>();
 
@@ -103,7 +101,8 @@ public class Dispatcher implements LifeCycle {
             Tick lastTick = lastTickMap.get(tick.getSymbol());
             //bug fix:相差一秒内就算，以兼容服务器重启的情况。在低成交的情况下，也是可以兼容的。
             if (lastTick != null && Duration.between(tick.getTime(), lastTick.getTime()).toSeconds() < 1) {
-                tick.setPriVolume(lastTick.getVolume());
+                tick.setPrevVolume(lastTick.getVolume());
+                tick.setPrevOpenInterest(lastTick.getOpenInterest());
             }
             lastTickMap.put(tick.getSymbol(), tick);
 
@@ -165,6 +164,7 @@ public class Dispatcher implements LifeCycle {
 
                             //构造分钟bar
                             Bar mBar = buildBar(preMinuteTicks);
+                            lastMBarMap.put(symbol, mBar);
                             if (mBar == null) {
                                 continue;
                             }
@@ -254,7 +254,7 @@ public class Dispatcher implements LifeCycle {
                     List<Future<Bar>> futures = Lists.newLinkedList();
                     for (String p : tradingDayPath) {
                         futures.add(ioExecutor.submit(() -> {
-                            List<Bar> mBars = FileUtils.load(p);
+                            List<Bar> mBars = FileUtils.load(p,BarType.MINUTE);
                             List<Bar> bars = mBars.stream().filter(b -> b.getTime().getHour() == startTime.getHour()).toList();
                             return buildBar(bars, BarType.HOUR);
                         }));
@@ -322,11 +322,11 @@ public class Dispatcher implements LifeCycle {
                         return;
                     }
 
-                    //加载数据构造hBar
+                    //加载数据构造dBar
                     List<Future<Bar>> futures = Lists.newLinkedList();
                     for (String p : tradingDayPath) {
                         futures.add(ioExecutor.submit(() -> {
-                            List<Bar> mBars = FileUtils.load(p);
+                            List<Bar> mBars = FileUtils.load(p,BarType.MINUTE);
                             return buildBar(mBars, BarType.DAY);
                         }));
                     }
@@ -395,11 +395,11 @@ public class Dispatcher implements LifeCycle {
                         return;
                     }
 
-                    //加载数据构造hBar
+                    //加载数据构造tBar
                     List<Future<Bar>> futures = Lists.newLinkedList();
                     for (String p : tradingDayPath) {
                         futures.add(ioExecutor.submit(() -> {
-                            List<Bar> mBars = FileUtils.load(p);
+                            List<Bar> mBars = FileUtils.load(p,BarType.MINUTE);
                             return buildBar(mBars, BarType.TAIL);
                         }));
                     }
@@ -471,7 +471,7 @@ public class Dispatcher implements LifeCycle {
 
 
         //加载当前交易日下最后一次的成交量
-        initLastVolumes();
+        initLastBars();
 
         this.init = true;
         log.info("Dispatcher init success");
@@ -533,17 +533,19 @@ public class Dispatcher implements LifeCycle {
         bar.setOpen(first.getLastPrice());
         bar.setClose(last.getLastPrice());
 
-        int openInterest = last.getOpenInterest();
-        bar.setOpenInterest(openInterest);
         //注意，因为这里计算的原因，尽量不要盘中启动。
-        int priVolume = first.getPriVolume();
-        if(priVolume == 0) {
-            //尝试获取当前交易日的最后一分钟的交易量
-            priVolume = lastVolumeMap.getOrDefault(first.getSymbol(),0);
-        }
+        Bar prevBar = lastMBarMap.get(first.getSymbol());
 
-        int volume = last.getVolume() - priVolume;
+        int prevVolume = first.getPrevVolume() != 0 ? first.getPrevVolume() : (prevBar != null ? prevBar.getVolume() : 0);
+        int volume = last.getVolume() - prevVolume;
         bar.setVolume(volume);
+        bar.setCumulativeVolume(last.getVolume());
+
+        int prevOpenInterest = first.getPrevOpenInterest() != 0 ? first.getPrevOpenInterest() : (prevBar != null ? prevBar.getOpenInterest() : 0) ;
+        bar.setOpenInterest(last.getOpenInterest());
+        int newOpenInterest = last.getOpenInterest() - prevOpenInterest;
+        bar.setNewOpenInterest(newOpenInterest);
+
         double high = first.getLastPrice();
         double low = first.getLastPrice();
         for (Tick tick : ticks) {
@@ -585,10 +587,11 @@ public class Dispatcher implements LifeCycle {
         bar.setOpen(first.getOpen());
         bar.setClose(last.getClose());
 
-        int openInterest = last.getOpenInterest();
-        bar.setOpenInterest(openInterest);
+        bar.setOpenInterest(last.getOpenInterest());
+        bar.setCumulativeVolume(last.getCumulativeVolume());
 
         int volume = 0;
+        int newOpenInterest = 0;
         double high = first.getHigh();
         double low = first.getHigh();
         for (Bar b : bars) {
@@ -599,17 +602,19 @@ public class Dispatcher implements LifeCycle {
                 low = b.getLow();
             }
             volume += b.getVolume();
+            newOpenInterest+=b.getNewOpenInterest();
         }
         bar.setHigh(high);
         bar.setLow(low);
         bar.setVolume(volume);
+        bar.setNewOpenInterest(newOpenInterest);
         return bar;
     }
 
-    private void initLastVolumes(){
+    private void initLastBars(){
         String tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
         String filePath = mBarPath + File.separator + tradingDay;
-        Map<String/*localSymbol*/,List<Bar>> mBarMap =  FileUtils.loadAll(filePath);
+        Map<String/*localSymbol*/,List<Bar>> mBarMap =  FileUtils.loadAll(filePath,BarType.MINUTE);
         if(MapUtils.isEmpty( mBarMap)){
             return;
         }
@@ -617,7 +622,7 @@ public class Dispatcher implements LifeCycle {
         mBarMap.forEach((localSymbol,mBars)->{
             if(CollectionUtils.isEmpty(mBars)){return;}
             Bar last = mBars.getLast();
-            lastVolumeMap.put(last.getSymbol(),last.getVolume());
+            lastMBarMap.put(last.getSymbol(),last);
         });
 
     }
