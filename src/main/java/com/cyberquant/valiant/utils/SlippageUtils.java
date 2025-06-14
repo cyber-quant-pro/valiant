@@ -41,6 +41,8 @@ public class SlippageUtils {
 
         }
 
-        return Math.min(price4SlipTick,price4SlipRate);
+        return direction == Direction.BUY ?
+                Math.min(price4SlipTick, price4SlipRate) :
+                Math.max(price4SlipTick, price4SlipRate);
     }
 }
