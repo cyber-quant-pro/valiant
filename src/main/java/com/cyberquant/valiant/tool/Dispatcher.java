@@ -164,13 +164,14 @@ public class Dispatcher implements LifeCycle {
 
                             //构造分钟bar
                             Bar mBar = buildBar(preMinuteTicks);
-                            lastMBarMap.put(symbol, mBar);
+
                             if (mBar == null) {
                                 continue;
                             }
 
                             batch.add(mBar);
 
+                            lastMBarMap.put(symbol, mBar);
                             tickMap.put(symbol, rest);
                         }
                     }
@@ -456,17 +457,17 @@ public class Dispatcher implements LifeCycle {
         dispatchExecutor = initDispatchExecutor();
         timer = new Timer();
 
-        LocalDateTime nextMinute = LocalDateTime.now().plusMinutes(1).withSecond(2).withNano(0);
+        LocalDateTime nextMinute = LocalDateTime.now().plusMinutes(1).withSecond(1).withNano(0);
         timer.scheduleAtFixedRate(mBarTask(), TimeUtils.of(nextMinute), 1000 * 60);
 
-        LocalDateTime nextHour = LocalDateTime.now().plusHours(1).withMinute(0).withSecond(5).withNano(0);
+        LocalDateTime nextHour = LocalDateTime.now().plusHours(1).withMinute(0).withSecond(3).withNano(0);
         timer.scheduleAtFixedRate(hBarTask(), TimeUtils.of(nextHour), 1000 * 60 * 60);
 
-        LocalDateTime todayAtTail = LocalDateTime.now().withHour(14).withMinute(57).withSecond(10).withNano(0);
+        LocalDateTime todayAtTail = LocalDateTime.now().withHour(14).withMinute(57).withSecond(3).withNano(0);
         timer.scheduleAtFixedRate(tBarTask(), TimeUtils.of(todayAtTail), 1000 * 60 * 60 * 24);
 
-        //当日下午3点+10秒缓冲(等待分钟线全部生成完成)，
-        LocalDateTime todayAt3PM = LocalDateTime.now().withHour(15).withMinute(0).withSecond(10).withNano(0);
+        //当日下午3点+5秒缓冲(等待分钟线全部生成完成)，
+        LocalDateTime todayAt3PM = LocalDateTime.now().withHour(15).withMinute(0).withSecond(5).withNano(0);
         timer.scheduleAtFixedRate(dBarTask(), TimeUtils.of(todayAt3PM), 1000 * 60 * 60 * 24);
 
 

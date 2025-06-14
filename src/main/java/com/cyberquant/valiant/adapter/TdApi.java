@@ -7,6 +7,7 @@ import com.cyberquant.gallant.*;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.type.Contract;
+import com.cyberquant.valiant.utils.ContractUtils;
 import com.cyberquant.valiant.utils.RequestUtils;
 import com.cyberquant.valiant.utils.SymbolUtils;
 import lombok.SneakyThrows;
@@ -93,7 +94,10 @@ public class TdApi implements LifeCycle {
             return new Contract(data);
         }).toList();
 
-        contracts.forEach(c-> SymbolUtils.updateSymbolExchangeMapping(c.getSymbol(),c.getExchange().name()));
+        contracts.forEach(c-> {
+            SymbolUtils.updateSymbolExchangeMapping(c.getSymbol(),c.getExchange().name());
+            ContractUtils.put(c);
+        });
         contracts.forEach(c -> this.app.strategyList().forEach(s -> s.onContract(c)));
         log.info("dispatch contracts success");
 
