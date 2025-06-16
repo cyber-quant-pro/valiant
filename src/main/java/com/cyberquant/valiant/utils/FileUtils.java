@@ -264,10 +264,10 @@ public class FileUtils {
         bar.setHigh(Optional.ofNullable(obj.get("high")).map(Double::parseDouble).orElse(0D));
         bar.setLow(Optional.ofNullable(obj.get("low")).map(Double::parseDouble).orElse(0D));
         bar.setClose(Optional.ofNullable(obj.get("close")).map(Double::parseDouble).orElse(0D));
-        bar.setVolume(Optional.ofNullable(obj.get("volume")).map(Integer::parseInt).orElse(0));
-        bar.setOpenInterest(Optional.ofNullable(obj.get("openInterest")).map(Integer::parseInt).orElse(0));
-        bar.setCumulativeVolume(Optional.ofNullable(obj.get("cumulativeVolume")).map(Integer::parseInt).orElse(0));
-        bar.setNewOpenInterest(Optional.ofNullable(obj.get("newOpenInterest")).map(Integer::parseInt).orElse(0));
+        bar.setVolume(Optional.ofNullable(obj.get("volume")).map(Double::parseDouble).map(Double::intValue).orElse(0));
+        bar.setOpenInterest(Optional.ofNullable(obj.get("openInterest")).map(Double::parseDouble).map(Double::intValue).orElse(0));
+        bar.setCumulativeVolume(Optional.ofNullable(obj.get("cumulativeVolume")).map(Double::parseDouble).map(Double::intValue).orElse(0));
+        bar.setNewOpenInterest(Optional.ofNullable(obj.get("newOpenInterest")).map(Double::parseDouble).map(Double::intValue).orElse(0));
 
         bar.setSymbol(SymbolUtils.symbol(localSymbol));
         bar.setExchange(Exchange.valueOf(SymbolUtils.exchange(localSymbol)));

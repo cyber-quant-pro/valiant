@@ -26,6 +26,7 @@ public class TestUtils {
 
         Contract contract = new Contract();
         contract.setSymbol(symbol);
+        contract.setExchange(Exchange.valueOf(fields.get("交易所")));
         contract.setLongMarginRatio(Double.parseDouble(fields.get("做多保证金率（按金额）")));
         contract.setShortMarginRatio(Double.parseDouble(fields.get("做空保证金率（按金额）")));
         contract.setSize((int)Double.parseDouble(fields.get("合约乘数")));

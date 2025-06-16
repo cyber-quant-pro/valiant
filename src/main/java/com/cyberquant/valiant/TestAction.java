@@ -4,6 +4,7 @@ import com.cyberquant.valiant.adapter.MdApi;
 import com.cyberquant.valiant.adapter.TdApi;
 import com.cyberquant.valiant.type.*;
 import com.cyberquant.valiant.utils.TestUtils;
+import com.cyberquant.valiant.utils.TimeUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -135,6 +136,24 @@ public class TestAction extends Action {
     }
 
 
+    @Override
+    public synchronized List<PositionDetail> queryPositionDetail(String localSymbol) {
+        Map<String, List<Trade>> tradeMap = trades.stream().collect(Collectors.groupingBy(Trade::getSymbol));
+        if (StringUtils.isBlank(localSymbol)) {
+            //计算所有和玉的持仓明细
+            List<PositionDetail> positionDetails = new ArrayList<>();
+            for (String symbol : tradeMap.keySet()) {
+                List<Trade> trades = tradeMap.get(symbol);
+                List<PositionDetail> symbolPositionDetails = calcPositionDetail(trades);
+                positionDetails.addAll(symbolPositionDetails);
+            }
+            return positionDetails;
+        } else {
+            String symbol = symbol(localSymbol);
+            return calcPositionDetail(tradeMap.get(symbol));
+        }
+    }
+
     //计算单个合约交易记录的持仓
     private List<Position> calcPosition(List<Trade> trades) {
         if(CollectionUtils.isEmpty(trades)) return new ArrayList<>();
@@ -183,6 +202,46 @@ public class TestAction extends Action {
             positions.add(position);
         }
         return positions;
+    }
+
+    private List<PositionDetail> calcPositionDetail(List<Trade> trades) {
+        if(CollectionUtils.isEmpty(trades)) return new ArrayList<>();
+        trades.sort(Comparator.comparing(Trade::getTime));
+
+        List<PositionDetail> positionDetails = new ArrayList<>();
+        for (Trade trade : trades) {
+            if(trade.getOffset() == Offset.OPEN) {
+                PositionDetail positionDetail = new PositionDetail();
+                positionDetail.setSymbol(trade.getSymbol());
+                positionDetail.setExchange(trade.getExchange());
+                positionDetail.setPositionType(trade.getDirection() == Direction.BUY ? PositionType.LONG : PositionType.SHORT);
+                positionDetail.setOpenDate(TimeUtils.formatDate(trade.getTime()));
+                positionDetail.setTradeId(trade.getTradeId());
+                positionDetail.setVolume(trade.getVolume());
+                positionDetail.setOpenPrice(trade.getPrice());
+                positionDetail.setTradingDay(TimeUtils.formatDate(trade.getTime()));
+                positionDetails.add(positionDetail);
+            } else {
+                //先开先平
+                PositionType canClosePositionType = trade.getDirection() == Direction.BUY ? PositionType.SHORT : PositionType.LONG;
+                List<PositionDetail> canClosePositionDetails = positionDetails.stream()
+                        .filter(p->p.getPositionType().equals(canClosePositionType))
+                        .filter(p->p.getVolume()>0)
+                        .toList();
+                int needCloseVolume = trade.getVolume();
+                for(PositionDetail positionDetail : canClosePositionDetails) {
+                    if(needCloseVolume <=0){
+                        break;
+                    }
+                    int canCloseVolume = Math.min(needCloseVolume, positionDetail.getVolume());
+                    positionDetail.setVolume(positionDetail.getVolume() - canCloseVolume);
+                    needCloseVolume = needCloseVolume - canCloseVolume;
+                }
+            }
+        }
+        return positionDetails.stream()
+                .filter(p->p.getVolume()>0)
+                .collect(Collectors.toList());
     }
 
 

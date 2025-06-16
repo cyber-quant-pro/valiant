@@ -9,10 +9,7 @@ import com.cyberquant.valiant.type.Bar;
 import com.cyberquant.valiant.type.BarType;
 import com.cyberquant.valiant.type.Contract;
 import com.cyberquant.valiant.type.Position;
-import com.cyberquant.valiant.utils.FileUtils;
-import com.cyberquant.valiant.utils.SymbolUtils;
-import com.cyberquant.valiant.utils.TestUtils;
-import com.cyberquant.valiant.utils.TimeUtils;
+import com.cyberquant.valiant.utils.*;
 import com.cyberquant.valiant.web.WebServer;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
@@ -239,6 +236,7 @@ public class App implements LifeCycle{
             List<String> symbols = barMap.keySet().stream().map(SymbolUtils::symbol).toList();
             for (String symbol : symbols) {
                 Contract testContract = TestUtils.getContract(symbol);
+                ContractUtils.put(testContract);
                 for (Strategy strategy : strategyList) {
                     strategy.onContract(testContract);
                 }
