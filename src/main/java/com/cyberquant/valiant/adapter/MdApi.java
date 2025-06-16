@@ -223,7 +223,8 @@ public class MdApi implements LifeCycle {
                     }
 
                     if(renkoDispatcher != null) {
-                        renkoDispatcher.dispatch(tick);
+                        //todo 暂时禁掉renko,等待以后真有需求了再开启吧
+//                        renkoDispatcher.dispatch(tick);
                     }
                 } else {
                     log.error("NULL obj");

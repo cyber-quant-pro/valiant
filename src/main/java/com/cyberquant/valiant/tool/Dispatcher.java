@@ -537,7 +537,7 @@ public class Dispatcher implements LifeCycle {
         //注意，因为这里计算的原因，尽量不要盘中启动。
         Bar prevBar = lastMBarMap.get(first.getSymbol());
 
-        int prevVolume = first.getPrevVolume() != 0 ? first.getPrevVolume() : (prevBar != null ? prevBar.getVolume() : 0);
+        int prevVolume = first.getPrevVolume() != 0 ? first.getPrevVolume() : (prevBar != null ? prevBar.getCumulativeVolume() : 0);
         int volume = last.getVolume() - prevVolume;
         bar.setVolume(volume);
         bar.setCumulativeVolume(last.getVolume());
