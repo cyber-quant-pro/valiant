@@ -118,6 +118,8 @@ public class App implements LifeCycle{
         }
         printBanner();
 
+        defaultExceptionHandler();
+
         String pattern = Optional.ofNullable(config.getString("pattern")).orElse("real");
         if (StringUtils.equals(pattern, "real")) {
             initCtp();
@@ -154,6 +156,18 @@ public class App implements LifeCycle{
                         "░░░╚═╝░░░╚═╝░░╚═╝╚══════╝╚═╝╚═╝░░╚═╝╚═╝░░╚══╝░░░╚═╝░░░  作者:清汤无盐\n" +
                         "                  小而强的期货交易框架                    \n" ;
         System.out.println(Ansi.ansi().fg(Ansi.Color.GREEN).a(banner).reset());
+    }
+
+    private void defaultExceptionHandler() {
+        // 注册全局未捕获异常处理器
+        Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
+            log.error("Uncaught exception in thread {}", thread.getName(), throwable);
+
+            //如果是error级别的，重新抛出，以能够正常结束进程
+            if (throwable instanceof Error) {
+                throw (Error) throwable;
+            }
+        });
     }
 
     private void initCtp() {
@@ -303,18 +317,22 @@ public class App implements LifeCycle{
 
     @Override
     public void destroy() {
+
+        if(CollectionUtils.isNotEmpty(strategyList)) {
+            strategyList.forEach(Strategy::destroy);
+        }
+
+        if(webServer != null) {
+            webServer.destroy();
+        }
+
         if(mdApi != null) {
             mdApi.destroy();
         }
         if(tdApi != null) {
             tdApi.destroy();
         }
-        if(webServer != null) {
-            webServer.destroy();
-        }
-        if(CollectionUtils.isNotEmpty(strategyList)) {
-            strategyList.forEach(Strategy::destroy);
-        }
+
         this.init = false;
 
         log.info("app destroy success");
