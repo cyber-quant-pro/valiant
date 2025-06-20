@@ -225,6 +225,9 @@ public class RenkoDispatcher implements LifeCycle {
         bar.setCumulativeVolume(last.getVolume());
 
         int prevOpenInterest = first.getPrevOpenInterest() != 0 ? first.getPrevOpenInterest() : lastBar != null ? lastBar.getOpenInterest() : 0;
+        if (prevOpenInterest == 0) {
+            prevOpenInterest = first.getOpenInterest();
+        }
         bar.setOpenInterest(last.getOpenInterest());
         int newOpenInterest = last.getOpenInterest() - prevOpenInterest;
         bar.setNewOpenInterest(newOpenInterest);
