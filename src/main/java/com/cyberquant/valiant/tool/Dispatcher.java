@@ -6,7 +6,6 @@ import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.Strategy;
 import com.cyberquant.valiant.type.Bar;
 import com.cyberquant.valiant.type.BarType;
-import com.cyberquant.valiant.type.Interval;
 import com.cyberquant.valiant.type.Tick;
 import com.cyberquant.valiant.utils.FileUtils;
 import com.cyberquant.valiant.utils.ThreadUtils;
@@ -198,7 +197,7 @@ public class Dispatcher implements LifeCycle {
                             try {
                                 strategy.onBatch(batch);
                             } catch (Throwable t) {
-                                String errMsg = "strategy onBatch error,interval:%s,cause:%s".formatted(Interval.MINUTE.name(), t.getMessage());
+                                String errMsg = "strategy onBatch error,barType:%s,cause:%s".formatted(batch.getFirst().getType(), t.getMessage());
                                 log.error(errMsg, t);
                             }
                         });
@@ -219,6 +218,81 @@ public class Dispatcher implements LifeCycle {
                 } catch (Throwable t) {
                     log.error("mBarTask error", t);
                 }
+            }
+        };
+    }
+
+    public TimerTask m_5BarTask()  {
+        return new TimerTask() {
+
+            @Override
+            public void run() {
+
+                if (!init) {
+                    return;
+                }
+
+                try{
+
+                    //1.构造bar
+                    List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
+                    if(CollectionUtils.isEmpty(filePath)) {
+                        return;
+                    }
+
+                    LocalDateTime endTime = LocalDateTime.now();
+                    LocalDateTime startTime = endTime.minusMinutes(5);
+                    String tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
+
+                    //获取当前交易日的分钟bar的所有路径
+                    List<String> tradingDayPath = filePath.stream().filter(f -> f.contains(tradingDay)).toList();
+                    if(CollectionUtils.isEmpty(tradingDayPath)) {
+                        return;
+                    }
+
+                    //加载数据构造hBar
+                    List<Future<Bar>> futures = Lists.newLinkedList();
+                    for (String p : tradingDayPath) {
+                        futures.add(ioExecutor.submit(() -> {
+                            List<Bar> mBars = FileUtils.load(p,BarType.MINUTE);
+                            List<Bar> bars = mBars.stream().filter(b -> b.getTime().isAfter(startTime)&&b.getTime().isBefore(endTime)).toList();
+                            return buildBar(bars, BarType.MINUTE_5);
+                        }));
+                    }
+                    List<Bar> batch = ThreadUtils.waitResult(futures).stream().filter(Objects::nonNull).toList();
+
+                    if(CollectionUtils.isEmpty(batch)) {
+                        return;
+                    }
+
+                    //2.分发bar
+                    for (Strategy strategy : strategyList) {
+
+                        for (Bar m5Bar : batch) {
+                            dispatchExecutor.submit(() -> {
+                                try {
+                                    strategy.onBar(m5Bar);
+                                } catch (Throwable t) {
+                                    String errMsg = "strategy onBar error,m5Bar:%s,cause:%s".formatted(JSON.toJSONString(m5Bar), t.getMessage());
+                                    log.error(errMsg, t);
+                                }
+                            });
+                        }
+
+                        dispatchExecutor.submit(() -> {
+                            try {
+                                strategy.onBatch(batch);
+                            } catch (Throwable t) {
+                                String errMsg = "strategy onBatch error,barType:%s,cause:%s".formatted(batch.getFirst().getType(), t.getMessage());
+                                log.error(errMsg, t);
+                            }
+                        });
+                    }
+
+                } catch (Throwable t) {
+                    log.error("hBarTask error", t);
+                }
+
             }
         };
     }
@@ -284,7 +358,7 @@ public class Dispatcher implements LifeCycle {
                             try {
                                 strategy.onBatch(batch);
                             } catch (Throwable t) {
-                                String errMsg = "strategy onBatch error,interval:%s,cause:%s".formatted(Interval.HOUR.name(), t.getMessage());
+                                String errMsg = "strategy onBatch error,barType:%s,cause:%s".formatted(batch.getFirst().getType(), t.getMessage());
                                 log.error(errMsg, t);
                             }
                         });
@@ -356,7 +430,7 @@ public class Dispatcher implements LifeCycle {
                             try {
                                 strategy.onBatch(batch);
                             } catch (Throwable t) {
-                                String errMsg = "strategy onBatch error,interval:%s,cause:%s".formatted(Interval.DAY.name(), t.getMessage());
+                                String errMsg = "strategy onBatch error,barType:%s,cause:%s".formatted(batch.getFirst().getType(), t.getMessage());
                                 log.error(errMsg, t);
                             }
                         });
@@ -427,7 +501,7 @@ public class Dispatcher implements LifeCycle {
                             try {
                                 strategy.onBatch(batch);
                             } catch (Throwable t) {
-                                String errMsg = "strategy onBatch error,interval:%s,cause:%s".formatted(Interval.TAIL.name(), t.getMessage());
+                                String errMsg = "strategy onBatch error,barType:%s,cause:%s".formatted(batch.getFirst().getType(), t.getMessage());
                                 log.error(errMsg, t);
                             }
                         });
@@ -459,6 +533,9 @@ public class Dispatcher implements LifeCycle {
 
         LocalDateTime nextMinute = LocalDateTime.now().plusMinutes(1).withSecond(1).withNano(0);
         timer.scheduleAtFixedRate(mBarTask(), TimeUtils.of(nextMinute), 1000 * 60);
+
+        LocalDateTime nextFiveMinute = LocalDateTime.now().plusMinutes(5).withSecond(2).withNano(0);
+        timer.scheduleAtFixedRate(m_5BarTask(), TimeUtils.of(nextFiveMinute), 1000 * 60 * 5);
 
         LocalDateTime nextHour = LocalDateTime.now().plusHours(1).withMinute(0).withSecond(3).withNano(0);
         timer.scheduleAtFixedRate(hBarTask(), TimeUtils.of(nextHour), 1000 * 60 * 60);

@@ -5,6 +5,8 @@ public enum BarType {
     //基于时间间隔的
     MINUTE,
 
+    MINUTE_5,
+
     HOUR,
 
     TAIL,

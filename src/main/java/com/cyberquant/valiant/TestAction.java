@@ -206,7 +206,7 @@ public class TestAction extends Action {
 
     private List<PositionDetail> calcPositionDetail(List<Trade> trades) {
         if(CollectionUtils.isEmpty(trades)) return new ArrayList<>();
-        trades.sort(Comparator.comparing(Trade::getTradeId));
+        trades.sort(Comparator.comparingInt(t->Integer.parseInt(t.getTradeId().replaceAll("[^0-9]",""))));
 
         List<PositionDetail> positionDetails = new ArrayList<>();
         for (Trade trade : trades) {

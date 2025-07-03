@@ -20,6 +20,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.fusesource.jansi.Ansi;
 
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -236,11 +237,11 @@ public class App implements LifeCycle{
     private Map<String/*localSymbol*/,List<Bar>> initTestData(){
         try{
             //1.加载数据
-            String dataPath = config.getString("dBarPath");
+            String dataPath = config.getString("dataPath");
             if(StringUtils.isBlank(dataPath)) {
                 throw new RuntimeException("dataPath is empty");
             }
-            Map<String/*localSymbol*/,List<Bar>> barMap = FileUtils.loadAll(dataPath, BarType.DAY);
+            Map<String/*localSymbol*/,List<Bar>> barMap = FileUtils.loadAll(dataPath, BarType.valueOf(config.getString("barType")));
             if(MapUtils.isEmpty(barMap)) {
                 throw new RuntimeException("data is empty");
             }
@@ -267,21 +268,20 @@ public class App implements LifeCycle{
 
     private void replay(Map<String/*localSymbol*/,List<Bar>> barMap) {
         //整合成按天的
-        Map<LocalDateTime,List<Bar>> barMapByDate = barMap.values().stream()
+        Map<LocalDateTime,List<Bar>> barMapByTime = barMap.values().stream()
                 .flatMap(List::stream)
                 .collect(Collectors.groupingBy(Bar::getTime));
 
         //按天从古至今进行回测
-        List<LocalDateTime> dates = Lists.newArrayList(barMapByDate.keySet())
+        List<LocalDateTime> times = Lists.newArrayList(barMapByTime.keySet())
                 .stream()
                 .sorted()
                 .toList();
 
-        for (LocalDateTime date : dates) {
-            log.info("replay date start: {}", date);
+        for (LocalDateTime time : times) {
             //设置当前的tradingDay
-            this.tradingDay = date;
-            List<Bar> bars = barMapByDate.get(date);
+            this.tradingDay = time.with(LocalTime.MIN);
+            List<Bar> bars = barMapByTime.get(time);
             //打乱顺序，模拟线上真实环境
             Collections.shuffle(bars);
 
@@ -310,7 +310,7 @@ public class App implements LifeCycle{
 
         //最后一天,强制以最后一天的收盘价平仓
         List<Position> positions = App.instance().action().queryPosition(null);
-        List<Bar> bars = barMapByDate.get(dates.getLast());
+        List<Bar> bars = barMapByTime.get(times.getLast());
         for (Position p : positions) {
             Bar lastBar = bars.stream().filter(b->b.getSymbol().equals(p.getSymbol())).findFirst().orElse(null);
 
