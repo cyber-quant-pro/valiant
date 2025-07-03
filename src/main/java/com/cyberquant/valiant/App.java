@@ -284,6 +284,8 @@ public class App implements LifeCycle{
             List<Bar> bars = barMapByDate.get(date);
             //打乱顺序，模拟线上真实环境
             Collections.shuffle(bars);
+
+            //单个执行
             for (Bar bar : bars) {
                 for (Strategy strategy : strategyList) {
                     try {
@@ -293,6 +295,15 @@ public class App implements LifeCycle{
                         log.error(errMsg, t);
                     }
 
+                }
+            }
+            //批量执行
+            for(Strategy strategy : strategyList) {
+                try {
+                    strategy.onBatch(bars);
+                } catch (Throwable t) {
+                    String errMsg = "strategy onBar error,bar:%s,cause:%s".formatted(JSON.toJSONString(bars), t.getMessage());
+                    log.error(errMsg, t);
                 }
             }
         }

@@ -305,7 +305,7 @@ public class TestAction extends Action {
             double marginUsed = 0.0;
 
             List<PositionDetail_> positionDetails = new ArrayList<>();
-            trades.sort(Comparator.comparing(Trade::getTime));
+//            trades.sort(Comparator.comparing(Trade::getTime));
 
             for(Trade trade : trades) {
                 String symbol = trade.getSymbol();
