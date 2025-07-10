@@ -9,6 +9,7 @@ import org.apache.commons.collections4.MapUtils;
 import org.apache.poi.ss.usermodel.*;
 
 import java.io.ByteArrayInputStream;
+import java.time.LocalDateTime;
 import java.util.*;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.product;
@@ -134,6 +135,18 @@ public class TestUtils {
                 .max(Map.Entry.comparingByValue())
                 .map(Map.Entry::getKey)
                 .orElse("");
+    }
+
+
+
+    private static LocalDateTime TEST_ENVIRONMENT_TIME;
+
+    public static void updateTime(LocalDateTime time){
+        TEST_ENVIRONMENT_TIME = time;
+    }
+
+    public static LocalDateTime getTime(){
+        return TEST_ENVIRONMENT_TIME;
     }
 
 }

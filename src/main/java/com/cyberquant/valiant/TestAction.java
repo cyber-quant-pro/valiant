@@ -47,7 +47,7 @@ public class TestAction extends Action {
                 .offset(offset)
                 .price(price)
                 .volume(volume)
-                .time(App.instance().tradingDay())
+                .time(TestUtils.getTime())
                 .isLocal(true)
                 .build();
         trades.add(trade);
@@ -158,7 +158,7 @@ public class TestAction extends Action {
     private List<Position> calcPosition(List<Trade> trades) {
         if(CollectionUtils.isEmpty(trades)) return new ArrayList<>();
 
-        trades.sort(Comparator.comparing(Trade::getTime));
+        trades.sort(Comparator.comparingInt(t->Integer.parseInt(t.getTradeId().replaceAll("[^0-9]",""))));
         int longVolume = 0;//多头仓位手数
         int shortVolume = 0;//空头仓位手数
         double longMoney = 0;//多头仓位总价，用于计算现有均价

@@ -5,6 +5,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.adapter.MdApi;
 import com.cyberquant.valiant.adapter.TdApi;
 import com.cyberquant.valiant.tool.AutoScheduler;
+import com.cyberquant.valiant.tool.TimeoutCanceller;
 import com.cyberquant.valiant.type.Bar;
 import com.cyberquant.valiant.type.BarType;
 import com.cyberquant.valiant.type.Contract;
@@ -12,7 +13,6 @@ import com.cyberquant.valiant.type.Position;
 import com.cyberquant.valiant.utils.*;
 import com.cyberquant.valiant.web.WebServer;
 import com.google.common.collect.Lists;
-import com.google.common.collect.Maps;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
@@ -28,7 +28,6 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
-import static com.cyberquant.valiant.utils.SymbolUtils.symbol;
 
 /**
  * Hello world!
@@ -37,6 +36,8 @@ import static com.cyberquant.valiant.utils.SymbolUtils.symbol;
 public class App implements LifeCycle{
 
     private List<Strategy> strategyList = Lists.newArrayList();
+
+    private List<LifeCycle> toolList =  Lists.newArrayList();
 
     private boolean init = false;
 
@@ -76,7 +77,6 @@ public class App implements LifeCycle{
         return app;
     }
 
-
     public String name(){
         return name;
     }
@@ -103,6 +103,10 @@ public class App implements LifeCycle{
         return strategyList;
     }
 
+    public List<LifeCycle> toolList(){
+        return toolList;
+    }
+
     public JSONObject config() {
         return config;
     }
@@ -125,6 +129,7 @@ public class App implements LifeCycle{
         if (StringUtils.equals(pattern, "real")) {
             initCtp();
             initStrategy();
+            initTools();
             mdApi.startDispatch();
             initWebServer();
         } else if (StringUtils.equals(pattern, "test")) {
@@ -197,8 +202,6 @@ public class App implements LifeCycle{
 
             //初始化其他属性,如当前交易日最新的累计成交量
 
-
-
             log.info("ctp init success");
         } catch (Exception e) {
             //组件销毁
@@ -217,6 +220,35 @@ public class App implements LifeCycle{
             log.error("strategy init error", e);
             destroy();
             throw new RuntimeException(e);
+        }
+
+    }
+
+    private void initTools() {
+
+        //预定义的tools
+        for (LifeCycle tool : toolList) {
+            try {
+                tool.init();
+            } catch (Exception e) {
+                log.error("init tool error", e);
+                tool.destroy();
+            }
+        }
+
+        //系统建议的tools
+        if (config.containsKey("orderTimeOut")) {
+            TimeoutCanceller timeoutCanceller = null;
+            try {
+                timeoutCanceller = new TimeoutCanceller(config.getInteger("orderTimeOut"));
+                timeoutCanceller.init();
+                this.toolList.add(timeoutCanceller);
+            } catch (Exception e) {
+                log.error("init timeoutCanceller error", e);
+                if (timeoutCanceller != null) {
+                    timeoutCanceller.destroy();
+                }
+            }
         }
 
     }
@@ -281,6 +313,8 @@ public class App implements LifeCycle{
         for (LocalDateTime time : times) {
             //设置当前的tradingDay
             this.tradingDay = time.with(LocalTime.MIN);
+            //设置当前的时间
+            TestUtils.updateTime(time);
             List<Bar> bars = barMapByTime.get(time);
             //打乱顺序，模拟线上真实环境
             Collections.shuffle(bars);

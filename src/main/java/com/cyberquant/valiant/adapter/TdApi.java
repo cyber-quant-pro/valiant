@@ -6,6 +6,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.gallant.*;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
+import com.cyberquant.valiant.tool.TimeoutCanceller;
 import com.cyberquant.valiant.type.Contract;
 import com.cyberquant.valiant.utils.ContractUtils;
 import com.cyberquant.valiant.utils.RequestUtils;
@@ -14,6 +15,7 @@ import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
@@ -409,6 +411,14 @@ public class TdApi implements LifeCycle {
         @Override
         public void OnRtnOrder(CThostFtdcOrderField pOrder) {
             log.debug("OnRtnOrder orderStatus:{},pOrder:{}", pOrder.getStatusMsg(), JSON.toJSONString(pOrder));
+            //监控此订单,超时自动取消
+            TimeoutCanceller timeoutCanceller = App.instance().toolList().stream().filter(t -> t instanceof TimeoutCanceller).map(t -> (TimeoutCanceller) t).findFirst().orElse(null);
+            boolean open = Objects.equals(pOrder.getCombOffsetFlag(), String.valueOf(ctp4jConstants.THOST_FTDC_OF_Open));
+            if (timeoutCanceller != null && open) {
+                String symbol = pOrder.getInstrumentID();
+                String exchange = pOrder.getExchangeID();
+                timeoutCanceller.watch(pOrder.getOrderSysID(), SymbolUtils.localSymbol(symbol, exchange));
+            }
         }
 
         @Override

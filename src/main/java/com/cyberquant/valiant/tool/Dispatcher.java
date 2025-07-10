@@ -534,7 +534,7 @@ public class Dispatcher implements LifeCycle {
         LocalDateTime nextMinute = LocalDateTime.now().plusMinutes(1).withSecond(1).withNano(0);
         timer.scheduleAtFixedRate(mBarTask(), TimeUtils.of(nextMinute), 1000 * 60);
 
-        LocalDateTime nextFiveMinute = LocalDateTime.now().plusMinutes(5).withSecond(2).withNano(0);
+        LocalDateTime nextFiveMinute = getNextFiveMinute();
         timer.scheduleAtFixedRate(m_5BarTask(), TimeUtils.of(nextFiveMinute), 1000 * 60 * 5);
 
         LocalDateTime nextHour = LocalDateTime.now().plusHours(1).withMinute(0).withSecond(3).withNano(0);
@@ -556,6 +556,17 @@ public class Dispatcher implements LifeCycle {
 
 
 
+    }
+
+    private static LocalDateTime getNextFiveMinute() {
+        LocalDateTime now = LocalDateTime.now();
+        int minute = now.getMinute();
+        int next5Min = ((minute / 5) + 1) * 5;
+        if (next5Min == 60) {
+            return now.withSecond(2).withNano(0).plusHours(1).withMinute(0);
+        } else {
+            return now.withMinute(next5Min).withSecond(2).withNano(0);
+        }
     }
 
     private ExecutorService initIoExecutor() {
