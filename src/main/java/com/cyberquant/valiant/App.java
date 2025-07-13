@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.adapter.MdApi;
 import com.cyberquant.valiant.adapter.TdApi;
+import com.cyberquant.valiant.tool.AccountHolder;
 import com.cyberquant.valiant.tool.AutoScheduler;
 import com.cyberquant.valiant.tool.TimeoutCanceller;
 import com.cyberquant.valiant.type.Bar;
@@ -251,6 +252,22 @@ public class App implements LifeCycle{
             }
         }
 
+        if(config.containsKey("refreshPeriod")) {
+            AccountHolder accountHolder = null;
+            try{
+                accountHolder = new AccountHolder(config.getInteger("refreshPeriod"));
+                accountHolder.init();
+                this.toolList.add(accountHolder);
+            }catch (Exception e){
+                log.error("init accountHolder error", e);
+                if (accountHolder != null) {
+                    accountHolder.destroy();
+                }
+            }
+        }
+
+
+
     }
 
     private void initWebServer() {
@@ -378,13 +395,18 @@ public class App implements LifeCycle{
             tdApi.destroy();
         }
 
+        if (toolList != null) {
+            toolList.forEach(LifeCycle::destroy);
+        }
+
         this.init = false;
 
         log.info("app destroy success");
     }
 
-    private void loop(){
-
+    @SuppressWarnings("unchecked")
+    public <T> T tool(Class<T> clazz){
+        return (T) toolList.stream().filter(t->t.getClass().isAssignableFrom(clazz)).findFirst().orElse(null);
     }
 
 

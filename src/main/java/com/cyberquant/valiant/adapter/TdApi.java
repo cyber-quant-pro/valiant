@@ -6,6 +6,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.gallant.*;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
+import com.cyberquant.valiant.tool.AccountHolder;
 import com.cyberquant.valiant.tool.TimeoutCanceller;
 import com.cyberquant.valiant.type.Contract;
 import com.cyberquant.valiant.utils.ContractUtils;
@@ -163,41 +164,6 @@ public class TdApi implements LifeCycle {
         return run(requestId -> api.ReqSettlementInfoConfirm(req, requestId), RequestUtils.nextId());
     }
 
-    public CompletableFuture<String> orderInsert(String exchangeId, String instrumentID, boolean direction, int volume,boolean open) {
-
-
-        CThostFtdcInputOrderField orderField = new CThostFtdcInputOrderField();
-
-        orderField.setBrokerID(connectInfo.getString("brokerId"));
-        orderField.setUserID(connectInfo.getString("userId"));
-        orderField.setInvestorID(connectInfo.getString("investorId"));
-
-        orderField.setInstrumentID(instrumentID);
-        orderField.setExchangeID(exchangeId);
-
-        orderField.setDirection(direction ? ctp4jConstants.THOST_FTDC_D_Buy : ctp4jConstants.THOST_FTDC_D_Sell);
-
-        orderField.setVolumeTotalOriginal(volume);
-
-        orderField.setCombOffsetFlag(open?String.valueOf(ctp4jConstants.THOST_FTDC_OF_Open):String.valueOf(ctp4jConstants.THOST_FTDC_OF_Close));
-
-        orderField.setIsAutoSuspend(0);
-        orderField.setUserForceClose(0);
-        orderField.setIsSwapOrder(0);
-        orderField.setStopPrice(0);
-
-        orderField.setCombHedgeFlag(Character.toString(ctp4jConstants.THOST_FTDC_HF_Speculation));
-        orderField.setOrderPriceType(ctp4jConstants.THOST_FTDC_OPT_AnyPrice);
-        orderField.setTimeCondition(ctp4jConstants.THOST_FTDC_TC_GFD);
-        orderField.setVolumeCondition(ctp4jConstants.THOST_FTDC_VC_AV);
-        orderField.setContingentCondition(ctp4jConstants.THOST_FTDC_CC_Immediately);
-        orderField.setForceCloseReason(ctp4jConstants.THOST_FTDC_FCC_NotForceClose);
-
-        int reqId = RequestUtils.nextId();
-        orderField.setOrderRef(String.valueOf(reqId));
-        return call(requestId -> api.ReqOrderInsert(orderField, requestId), reqId);
-    }
-
     public CompletableFuture<String> orderInsert(String exchangeId, String instrumentID, boolean direction, double price, int volume,boolean open) {
 
 
@@ -232,7 +198,13 @@ public class TdApi implements LifeCycle {
 
         int reqId = RequestUtils.nextId();
         orderField.setOrderRef(String.valueOf(reqId));
-        return call(requestId -> api.ReqOrderInsert(orderField, requestId), reqId);
+        CompletableFuture<String> res = call(requestId -> api.ReqOrderInsert(orderField, requestId), reqId);
+
+        AccountHolder accountHolder = App.instance().tool(AccountHolder.class);
+        if (accountHolder != null) {
+            accountHolder.watch(exchangeId, instrumentID, direction, price, volume, open);
+        }
+        return res;
     }
 
     public CompletableFuture<String> orderCancel(String orderSysId, String exchangeId, String instrumentId) {
