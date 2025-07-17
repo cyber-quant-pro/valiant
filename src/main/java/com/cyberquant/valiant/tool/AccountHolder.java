@@ -52,6 +52,7 @@ public class AccountHolder implements LifeCycle {
         }
         return positions.stream()
                 .filter(position -> position.getSymbol().equals(symbol))
+                .filter(position -> position.getVolume()>0) //恶心的CTP，持仓为0的也会查出来
                 .collect(Collectors.toList());
     }
 
@@ -64,6 +65,7 @@ public class AccountHolder implements LifeCycle {
         }
         return positionDetails.stream()
                 .filter(positionDetail -> positionDetail.getSymbol().equals(symbol))
+                .filter(positionDetail -> positionDetail.getVolume()>0) //恶心的CTP，持仓为0的也会查出来
                 .collect(Collectors.toList());
     }
 
@@ -72,10 +74,13 @@ public class AccountHolder implements LifeCycle {
             try{
                 LocalTime now = LocalTime.now();
                 if (isInTradingTime(now)) {
+                    log.debug("account position refresh start");
                     account = App.instance().action().queryAccount();
                     positions = App.instance().action().queryPosition(null);
                     positionDetails = App.instance().action().queryPositionDetail(null);
                     log.info("account position refresh success");
+                } else {
+                    log.debug("not in trading time,ignore refresh");
                 }
             }catch (Throwable e){
                 log.error("account position refresh failed", e);
@@ -100,8 +105,10 @@ public class AccountHolder implements LifeCycle {
 
     @Override
     public void init() {
+        log.debug("scheduleAtFixedRate called", new Exception("Debug"));
         scheduler = Executors.newSingleThreadScheduledExecutor();
-        scheduler.scheduleAtFixedRate(refresh(),0,refreshPeriod, TimeUnit.MINUTES);
+        scheduler.scheduleAtFixedRate(refresh(),0,refreshPeriod, TimeUnit.SECONDS);
+        log.info("AccountHolder init success");
     }
 
     @Override
@@ -112,6 +119,7 @@ public class AccountHolder implements LifeCycle {
         }
         positions = null;
         positionDetails = null;
+        log.info("AccountHolder destroy success");
     }
 
 
@@ -144,7 +152,6 @@ public class AccountHolder implements LifeCycle {
                     closedVolume += canCloseVolume;
                 }
             }
-
 
         }
 

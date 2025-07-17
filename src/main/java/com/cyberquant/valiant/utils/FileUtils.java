@@ -61,11 +61,15 @@ public class FileUtils {
             if(CollectionUtils.isEmpty(bars)){
                 continue;
             }
-            String localSymbol = filename(filePath);;
-            result.put(localSymbol, bars);
+            String localSymbol = filename(filePath);
+            List<Bar> loadedBars = result.getOrDefault(localSymbol,Lists.newArrayList());
+            loadedBars.addAll(bars);
+            result.put(localSymbol, loadedBars);
+        }
+        for(List<Bar> bars : result.values()){
+            bars.sort(Comparator.comparing(Bar::getTime));
         }
         return result;
-
     }
 
     public static List<String> getAllFilePaths(String dirPathStr) {

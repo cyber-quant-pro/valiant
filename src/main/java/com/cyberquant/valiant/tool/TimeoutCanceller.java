@@ -36,12 +36,14 @@ public class TimeoutCanceller implements LifeCycle {
     public void init() {
         scheduler = Executors.newScheduledThreadPool(1);
         cancelPool = Sets.newConcurrentHashSet();
+        log.info("TimeoutCanceller init success");
     }
 
     @Override
     public void destroy() {
         scheduler.shutdown();
         cancelPool.clear();
+        log.info("TimeoutCanceller destroy success");
     }
 
 

@@ -22,10 +22,7 @@ import org.fusesource.jansi.Ansi;
 
 import java.time.LocalDateTime;
 import java.time.LocalTime;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
+import java.util.*;
 import java.util.stream.Collectors;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
@@ -227,7 +224,23 @@ public class App implements LifeCycle{
 
     private void initTools() {
 
-        //预定义的tools
+        //系统建议的tools
+        boolean timeoutCancellerNotExists = toolList.stream().noneMatch(t->t instanceof TimeoutCanceller);
+        if (timeoutCancellerNotExists) {
+
+            if (config.containsKey("orderTimeOut")) {
+                TimeoutCanceller timeoutCanceller = new TimeoutCanceller(config.getInteger("orderTimeOut"));
+                this.toolList.add(timeoutCanceller);
+            }
+        }
+        boolean accountHolderNotExists = toolList.stream().noneMatch(t->t instanceof AccountHolder);
+        if (accountHolderNotExists) {
+            if(config.containsKey("refreshPeriod")) {
+                AccountHolder accountHolder = new AccountHolder(config.getInteger("refreshPeriod"));
+                this.toolList.add(accountHolder);
+            }
+        }
+
         for (LifeCycle tool : toolList) {
             try {
                 tool.init();
@@ -236,37 +249,6 @@ public class App implements LifeCycle{
                 tool.destroy();
             }
         }
-
-        //系统建议的tools
-        if (config.containsKey("orderTimeOut")) {
-            TimeoutCanceller timeoutCanceller = null;
-            try {
-                timeoutCanceller = new TimeoutCanceller(config.getInteger("orderTimeOut"));
-                timeoutCanceller.init();
-                this.toolList.add(timeoutCanceller);
-            } catch (Exception e) {
-                log.error("init timeoutCanceller error", e);
-                if (timeoutCanceller != null) {
-                    timeoutCanceller.destroy();
-                }
-            }
-        }
-
-        if(config.containsKey("refreshPeriod")) {
-            AccountHolder accountHolder = null;
-            try{
-                accountHolder = new AccountHolder(config.getInteger("refreshPeriod"));
-                accountHolder.init();
-                this.toolList.add(accountHolder);
-            }catch (Exception e){
-                log.error("init accountHolder error", e);
-                if (accountHolder != null) {
-                    accountHolder.destroy();
-                }
-            }
-        }
-
-
 
     }
 
@@ -386,13 +368,16 @@ public class App implements LifeCycle{
 
         if(webServer != null) {
             webServer.destroy();
+            webServer = null;
         }
 
         if(mdApi != null) {
             mdApi.destroy();
+            mdApi = null;
         }
         if(tdApi != null) {
             tdApi.destroy();
+            tdApi = null;
         }
 
         if (toolList != null) {
