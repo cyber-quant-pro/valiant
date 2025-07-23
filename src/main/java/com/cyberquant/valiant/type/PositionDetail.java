@@ -24,6 +24,9 @@ public class PositionDetail {
 
     private PositionType positionType;
 
+
+    //返回的值永远是上一个交易日的值，这个字段实际上就失去了意义
+    @Deprecated
     private String openDate;
 
     private String tradeId;
