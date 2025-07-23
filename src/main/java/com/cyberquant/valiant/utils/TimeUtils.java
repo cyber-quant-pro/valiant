@@ -74,4 +74,17 @@ public class TimeUtils {
             return null;
         }
     }
+
+    private static boolean isInTradingTime(LocalTime time) {
+        // 日盘时间段
+        boolean morning1 = !time.isBefore(LocalTime.of(9, 0)) && time.isBefore(LocalTime.of(10, 15));
+        boolean morning2 = !time.isBefore(LocalTime.of(10, 30)) && time.isBefore(LocalTime.of(11, 30));
+        boolean afternoon = !time.isBefore(LocalTime.of(13, 30)) && time.isBefore(LocalTime.of(15, 0));
+
+        // 夜盘时间段（示例：21:00–23:00 和 21:00–02:30）
+        boolean night1 = !time.isBefore(LocalTime.of(21, 0)) && time.isBefore(LocalTime.of(23, 0));
+        boolean night2 = time.isBefore(LocalTime.of(2, 30)); // 当天0点–2:30
+
+        return morning1 || morning2 || afternoon || night1 || night2;
+    }
 }

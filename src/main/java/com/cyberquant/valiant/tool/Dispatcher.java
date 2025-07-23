@@ -540,7 +540,7 @@ public class Dispatcher implements LifeCycle {
         LocalDateTime nextHour = LocalDateTime.now().plusHours(1).withMinute(0).withSecond(3).withNano(0);
         timer.scheduleAtFixedRate(hBarTask(), TimeUtils.of(nextHour), 1000 * 60 * 60);
 
-        LocalDateTime todayAtTail = LocalDateTime.now().withHour(14).withMinute(57).withSecond(3).withNano(0);
+        LocalDateTime todayAtTail = LocalDateTime.now().withHour(14).withMinute(59).withSecond(3).withNano(0);
         timer.scheduleAtFixedRate(tBarTask(), TimeUtils.of(todayAtTail), 1000 * 60 * 60 * 24);
 
         //当日下午3点+5秒缓冲(等待分钟线全部生成完成)，
