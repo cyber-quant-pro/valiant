@@ -9,7 +9,10 @@ import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.tool.AccountHolder;
 import com.cyberquant.valiant.tool.TimeoutCanceller;
 import com.cyberquant.valiant.type.Contract;
+import com.cyberquant.valiant.type.Direction;
+import com.cyberquant.valiant.type.Offset;
 import com.cyberquant.valiant.utils.ContractUtils;
+import com.cyberquant.valiant.utils.PostUtils;
 import com.cyberquant.valiant.utils.RequestUtils;
 import com.cyberquant.valiant.utils.SymbolUtils;
 import lombok.SneakyThrows;
@@ -287,6 +290,14 @@ public class TdApi implements LifeCycle {
         return call(requestId -> api.ReqQryOrder(req, requestId), RequestUtils.nextId());
     }
 
+    public CompletableFuture<String> qryOrder(String orderId) {
+        CThostFtdcQryOrderField req = new CThostFtdcQryOrderField();
+        req.setOrderSysID(orderId);
+        req.setBrokerID(connectInfo.getString("brokerId"));
+        req.setInvestorID(connectInfo.getString("investorId"));
+        return call(requestId -> api.ReqQryOrder(req, requestId), RequestUtils.nextId());
+    }
+
     /**
      * 血麻，这个接口返回一堆TEST，轻易不要用
      */
@@ -378,6 +389,13 @@ public class TdApi implements LifeCycle {
         @Override
         public void OnErrRtnOrderInsert(CThostFtdcInputOrderField pInputOrder, CThostFtdcRspInfoField pRspInfo) {
             log.debug("OnErrRtnOrderInsert pInputOrder:{}, pRspInfo:{}", JSON.toJSONString(pInputOrder), JSON.toJSONString(pRspInfo));
+            if (pRspInfo != null && pRspInfo.getErrorMsg() != null) {
+                String localSymbol = SymbolUtils.localSymbol(pInputOrder.getInstrumentID(), pInputOrder.getExchangeID());
+                Direction direction = Objects.equals(String.valueOf(pInputOrder.getDirection()), String.valueOf(ctp4jConstants.THOST_FTDC_D_Buy)) ? Direction.BUY : Direction.SELL;
+                int volume = pInputOrder.getVolumeTotalOriginal();
+                Offset offset = Objects.equals(String.valueOf(pInputOrder.getCombOffsetFlag()), String.valueOf(ctp4jConstants.THOST_FTDC_OF_Open)) ? Offset.OPEN : Offset.CLOSE;
+                PostUtils.orderFail(localSymbol, offset, direction, volume, pRspInfo.getErrorMsg());
+            }
         }
 
         @Override
@@ -385,11 +403,8 @@ public class TdApi implements LifeCycle {
             log.debug("OnRtnOrder orderStatus:{},pOrder:{}", pOrder.getStatusMsg(), JSON.toJSONString(pOrder));
             //监控此订单,超时自动取消
             TimeoutCanceller timeoutCanceller = App.instance().toolList().stream().filter(t -> t instanceof TimeoutCanceller).map(t -> (TimeoutCanceller) t).findFirst().orElse(null);
-            boolean open = Objects.equals(pOrder.getCombOffsetFlag(), String.valueOf(ctp4jConstants.THOST_FTDC_OF_Open));
-            if (timeoutCanceller != null && open) {
-                String symbol = pOrder.getInstrumentID();
-                String exchange = pOrder.getExchangeID();
-                timeoutCanceller.watch(pOrder.getOrderSysID(), SymbolUtils.localSymbol(symbol, exchange));
+            if (timeoutCanceller != null) {
+                timeoutCanceller.watch(JSON.toJSONString(pOrder));
             }
         }
 

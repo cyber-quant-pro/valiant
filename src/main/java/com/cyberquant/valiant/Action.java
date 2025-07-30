@@ -325,6 +325,15 @@ public class Action {
 
     }
 
+    public synchronized Order queryOrder(String orderId){
+        String res = justDoCall(this.tdApi.qryOrder(orderId));
+        if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
+            return null;
+        }
+        Object o = JSON.parse(res);
+        return new Order((JSONObject) o);
+    }
+
     /**
      * 查询当前账户的成交信息,注意，只会返回当前交易日的
      *
