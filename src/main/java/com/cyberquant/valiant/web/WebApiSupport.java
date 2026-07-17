@@ -1,7 +1,10 @@
 package com.cyberquant.valiant.web;
 
 import com.alibaba.fastjson2.JSON;
+import com.cyberquant.valiant.logging.LogEvents;
+import com.cyberquant.valiant.logging.LoggingContext;
 import com.sun.net.httpserver.HttpExchange;
+import org.slf4j.Logger;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -26,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 public final class WebApiSupport {
 
     public static final int MAX_REQUEST_BODY_BYTES = 64 * 1024;
+    private static final String RESPONSE_STATUS_ATTRIBUTE = WebApiSupport.class.getName() + ".responseStatus";
     private static final long MAX_REQUEST_AGE_MILLIS = TimeUnit.SECONDS.toMillis(30);
     private static final int MAX_IDEMPOTENCY_KEYS = 10_000;
 
@@ -87,6 +91,7 @@ public final class WebApiSupport {
 
     private static void sendJsonBytes(HttpExchange exchange, int statusCode, byte[] bytes, String etag)
         throws IOException {
+        markResponseStatus(exchange, statusCode);
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         if (etag != null) {
             exchange.getResponseHeaders().set("ETag", etag);
@@ -98,11 +103,54 @@ public final class WebApiSupport {
     }
 
     public static void sendTradingError(HttpExchange exchange, int statusCode, String message) throws IOException {
-        String requestId = exchange.getRequestHeaders().getFirst("X-Request-ID");
-        if (requestId == null || !requestId.matches("[A-Za-z0-9._-]{1,128}")) {
-            requestId = UUID.randomUUID().toString();
-        }
+        String requestId = requestId(exchange);
         sendJson(exchange, statusCode, Map.of("error", message, "code", statusCode, "requestId", requestId));
+    }
+
+    /**
+     * 为一次 HTTP 调用建立 requestId、MDC 和访问日志计时。
+     *
+     * @param logger 请求所属日志器
+     * @param exchange HTTP exchange
+     * @param appName 应用名称
+     * @param instanceId 实例标识
+     * @return 请求日志作用域
+     */
+    public static RequestLog beginRequest(Logger logger, HttpExchange exchange, String appName, String instanceId) {
+        String requestId = requestId(exchange);
+        exchange.getResponseHeaders().set("X-Request-ID", requestId);
+        Map<String, String> context = Map.of(LoggingContext.APP, appName, LoggingContext.INSTANCE, instanceId,
+            LoggingContext.REQUEST_ID, requestId);
+        LoggingContext.Scope scope = LoggingContext.open(context);
+        return new RequestLog(logger, exchange, requestId, scope);
+    }
+
+    /**
+     * 返回当前请求标识，非法外部值会被替换。
+     *
+     * @param exchange HTTP exchange
+     * @return 安全请求标识
+     */
+    public static String requestId(HttpExchange exchange) {
+        String established = exchange.getResponseHeaders().getFirst("X-Request-ID");
+        if (established != null && established.matches("[A-Za-z0-9._-]{1,128}")) {
+            return established;
+        }
+        String supplied = exchange.getRequestHeaders().getFirst("X-Request-ID");
+        if (supplied != null && supplied.matches("[A-Za-z0-9._-]{1,128}")) {
+            return supplied;
+        }
+        return UUID.randomUUID().toString();
+    }
+
+    /**
+     * 记录非 JSON 响应的状态码。
+     *
+     * @param exchange HTTP exchange
+     * @param statusCode HTTP 状态码
+     */
+    public static void markResponseStatus(HttpExchange exchange, int statusCode) {
+        exchange.setAttribute(RESPONSE_STATUS_ATTRIBUTE, statusCode);
     }
 
     /**
@@ -224,6 +272,43 @@ public final class WebApiSupport {
         @Override
         public byte[] body() {
             return body.clone();
+        }
+    }
+
+    /**
+     * 关闭时输出一次标准 HTTP 访问日志并恢复 MDC。
+     */
+    public static final class RequestLog implements AutoCloseable {
+
+        private final Logger logger;
+        private final HttpExchange exchange;
+        private final String requestId;
+        private final LoggingContext.Scope scope;
+        private final long startedAtNanos = System.nanoTime();
+
+        private RequestLog(Logger logger, HttpExchange exchange, String requestId, LoggingContext.Scope scope) {
+            this.logger = Objects.requireNonNull(logger, "logger");
+            this.exchange = Objects.requireNonNull(exchange, "exchange");
+            this.requestId = requestId;
+            this.scope = scope;
+        }
+
+        public String requestId() {
+            return requestId;
+        }
+
+        @Override
+        public void close() {
+            try {
+                Object responseStatus = exchange.getAttribute(RESPONSE_STATUS_ATTRIBUTE);
+                int statusCode = responseStatus instanceof Integer status ? status : 500;
+                long durationMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNanos);
+                logger.info("event={} requestId={} method={} path={} status={} durationMs={}",
+                    LogEvents.HTTP_REQUEST_COMPLETED, requestId, exchange.getRequestMethod(),
+                    exchange.getRequestURI().getPath(), statusCode, durationMillis);
+            } finally {
+                scope.close();
+            }
         }
     }
 

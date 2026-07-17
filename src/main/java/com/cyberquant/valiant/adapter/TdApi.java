@@ -5,6 +5,10 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.gallant.*;
 import com.cyberquant.valiant.App;
+import com.cyberquant.valiant.constants.Ctp;
+import com.cyberquant.valiant.logging.AuditLog;
+import com.cyberquant.valiant.logging.LogEvents;
+import com.cyberquant.valiant.logging.LoggingContext;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.tool.AccountHolder;
 import com.cyberquant.valiant.tool.TimeoutCanceller;
@@ -15,6 +19,7 @@ import com.cyberquant.valiant.utils.ContractUtils;
 import com.cyberquant.valiant.utils.PostUtils;
 import com.cyberquant.valiant.utils.RequestUtils;
 import com.cyberquant.valiant.utils.SymbolUtils;
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -22,9 +27,13 @@ import org.apache.commons.lang3.StringUtils;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -38,7 +47,15 @@ public class TdApi implements LifeCycle {
 
     private static final long ORDER_CONTEXT_RETENTION_SECONDS = 60;
 
+    private static final int ORDER_NOTIFICATION_QUEUE_CAPACITY = 100;
+
+    private static final long ORDER_NOTIFICATION_SHUTDOWN_TIMEOUT_SECONDS = 5;
+
+    private static final long ORDER_NOTIFICATION_FORCE_SHUTDOWN_TIMEOUT_SECONDS = 6;
+
     private final App app;
+
+    private final ThreadPoolExecutor orderNotificationExecutor;
 
     private CThostFtdcTraderApi api;
     private CtpTraderCallback spi;
@@ -54,6 +71,7 @@ public class TdApi implements LifeCycle {
     public TdApi(App app) {
         this.app = app;
         this.connectInfo = app.config().getJSONObject("connectInfo");
+        this.orderNotificationExecutor = createOrderNotificationExecutor();
     }
 
     private static String errorMsgOf(int res) {
@@ -99,6 +117,7 @@ public class TdApi implements LifeCycle {
         log.info("authenticate success");
 
         justDo(userLogin());
+        LoggingContext.updateTradingDay(api.GetTradingDay());
         log.info("user login success");
 
         justDo(settlementInfoConfirm());
@@ -129,11 +148,57 @@ public class TdApi implements LifeCycle {
         CThostFtdcTraderApi currentApi = api;
         api = null;
         spi = null;
-        if (currentApi != null) {
-            currentApi.Release();
+        try {
+            if (currentApi != null) {
+                currentApi.Release();
+            }
+        } finally {
+            pendingOrders.clear();
+            shutdownOrderNotificationExecutor();
         }
-        pendingOrders.clear();
         log.info("tdApi destroy success");
+    }
+
+    private void shutdownOrderNotificationExecutor() {
+        orderNotificationExecutor.shutdown();
+        try {
+            if (!orderNotificationExecutor.awaitTermination(ORDER_NOTIFICATION_SHUTDOWN_TIMEOUT_SECONDS,
+                TimeUnit.SECONDS)) {
+                int droppedNotifications = orderNotificationExecutor.shutdownNow().size();
+                log.warn("order notification executor forced to stop, droppedNotifications={}", droppedNotifications);
+                if (!orderNotificationExecutor.awaitTermination(ORDER_NOTIFICATION_FORCE_SHUTDOWN_TIMEOUT_SECONDS,
+                    TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("order notification executor did not terminate");
+                }
+            }
+        } catch (InterruptedException e) {
+            orderNotificationExecutor.shutdownNow();
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while stopping order notification executor", e);
+        }
+    }
+
+    private static ThreadPoolExecutor createOrderNotificationExecutor() {
+        ThreadFactory threadFactory = new ThreadFactoryBuilder().setNameFormat("order-notification-%d")
+            .setDaemon(true).setUncaughtExceptionHandler((thread, throwable) ->
+                log.error("order notification executor uncaught exception", throwable)).build();
+        return new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(ORDER_NOTIFICATION_QUEUE_CAPACITY), threadFactory,
+            new ThreadPoolExecutor.AbortPolicy());
+    }
+
+    boolean enqueueOrderFailureNotification(String localSymbol, Offset offset, Direction direction, int volume,
+        String reason) {
+        try {
+            orderNotificationExecutor.execute(() -> PostUtils.orderFail(localSymbol, offset, direction, volume,
+                reason));
+            return true;
+        } catch (RejectedExecutionException e) {
+            int queueDepth = orderNotificationExecutor.getQueue().size();
+            log.error("order failure notification rejected, symbol={}, offset={}, direction={}, volume={}, "
+                + "queueDepth={}", localSymbol, offset, direction, volume, queueDepth, e);
+            return false;
+        }
     }
 
     public String getTradingDay() {
@@ -159,8 +224,9 @@ public class TdApi implements LifeCycle {
         req.setAuthCode(connectInfo.getString("authCode"));
         req.setAppID(connectInfo.getString("appId"));
         req.setUserProductInfo(connectInfo.getString("productInfo"));
-        log.debug("authenticate req:{}", JSON.toJSONString(req));
-        return run(requestId -> api.ReqAuthenticate(req, requestId), RequestUtils.nextId());
+        int requestId = RequestUtils.nextId();
+        AuditLog.info(LogEvents.CTP_AUTH_REQUESTED, "ctpRequestId={}", requestId);
+        return run(currentRequestId -> api.ReqAuthenticate(req, currentRequestId), requestId);
     }
 
     public CompletableFuture<Void> userLogin() {
@@ -168,8 +234,9 @@ public class TdApi implements LifeCycle {
         req.setUserID(connectInfo.getString("userId"));
         req.setBrokerID(connectInfo.getString("brokerId"));
         req.setPassword(connectInfo.getString("password"));
-        log.debug("userLogin req:{}", JSON.toJSONString(req));
-        return run(requestId -> api.ReqUserLogin(req, requestId), RequestUtils.nextId());
+        int requestId = RequestUtils.nextId();
+        AuditLog.info(LogEvents.CTP_LOGIN_REQUESTED, "ctpRequestId={}", requestId);
+        return run(currentRequestId -> api.ReqUserLogin(req, currentRequestId), requestId);
     }
 
     public CompletableFuture<Void> userLogout() {
@@ -238,6 +305,9 @@ public class TdApi implements LifeCycle {
             throw e;
         }
         res.whenComplete((result, throwable) -> scheduleOrderContextCleanup(reqId, orderContext));
+        AuditLog.info(LogEvents.ORDER_SUBMIT_ACCEPTED,
+            "ctpRequestId={} orderRef={} exchange={} symbol={} direction={} offset={} price={} volume={}", reqId,
+            orderRef, exchangeId, instrumentID, direction ? "BUY" : "SELL", open ? "OPEN" : "CLOSE", price, volume);
 
         AccountHolder accountHolder = App.instance().tool(AccountHolder.class);
         if (accountHolder != null) {
@@ -261,7 +331,12 @@ public class TdApi implements LifeCycle {
         req.setInstrumentID(instrumentId);
         req.setActionFlag(ctp4jConstants.THOST_FTDC_AF_Delete);
         req.setOrderActionRef(RequestUtils.nextId());
-        return call(requestId -> api.ReqOrderAction(req, requestId), RequestUtils.nextId());
+        int requestId = RequestUtils.nextId();
+        CompletableFuture<String> response = call(currentRequestId -> api.ReqOrderAction(req, currentRequestId),
+            requestId);
+        AuditLog.info(LogEvents.ORDER_CANCEL_ACCEPTED,
+            "ctpRequestId={} orderId={} exchange={} symbol={}", requestId, orderSysId, exchangeId, instrumentId);
+        return response;
     }
 
     public CompletableFuture<String> qryExchange(String exchangeId) {
@@ -376,42 +451,45 @@ public class TdApi implements LifeCycle {
 
         @Override
         public void OnHeartBeatWarning(int nTimeLapse) {
-            log.debug("OnHeartBeatWarning nTimeLapse:{}", nTimeLapse);
+            LoggingContext.activateBase();
+            log.debug("event={} callback=OnHeartBeatWarning elapsedSeconds={}", LogEvents.CTP_CALLBACK, nTimeLapse);
         }
 
 
         @Override
         public void OnFrontConnected() {
-            log.debug("OnFrontConnected");
+            LoggingContext.activateBase();
+            log.debug("event={} callback=OnFrontConnected", LogEvents.CTP_CALLBACK);
             handleResponse("", null, REGISTER_FRONT_REQ_ID, true);
         }
 
         @Override
         public void OnRspAuthenticate(CThostFtdcRspAuthenticateField pRspAuthenticateField, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspAuthenticate pRspAuthenticateField:{},pRspInfo:{},nRequestID:{}", JSON.toJSONString(pRspAuthenticateField), JSON.toJSONString(pRspInfo), nRequestID);
+            logCallback("OnRspAuthenticate", nRequestID, bIsLast);
             handleResponse(pRspAuthenticateField, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspUserLogin(CThostFtdcRspUserLoginField pRspUserLogin, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspUserLogin pRspUserLogin:{},pRspInfo:{},nRequestID:{}", JSON.toJSONString(pRspUserLogin), JSON.toJSONString(pRspInfo), nRequestID);
+            logCallback("OnRspUserLogin", nRequestID, bIsLast);
             if (pRspUserLogin != null && (pRspInfo == null || pRspInfo.getErrorID() == 0)) {
                 frontId = pRspUserLogin.getFrontID();
                 sessionId = pRspUserLogin.getSessionID();
                 advanceOrderRef(pRspUserLogin.getMaxOrderRef());
+                AuditLog.info(LogEvents.CTP_LOGIN_SUCCEEDED, "ctpRequestId={}", nRequestID);
             }
             handleResponse(pRspUserLogin, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspUserLogout(CThostFtdcUserLogoutField pUserLogout, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspUserLogout pUserLogout:{},pRspInfo:{},nRequestID:{}", JSON.toJSONString(pUserLogout), JSON.toJSONString(pRspInfo), nRequestID);
+            logCallback("OnRspUserLogout", nRequestID, bIsLast);
             handleResponse(pUserLogout, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspSettlementInfoConfirm(CThostFtdcSettlementInfoConfirmField pSettlementInfoConfirm, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspSettlementInfoConfirm pSettlementInfoConfirm:{},pRspInfo:{},nRequestID:{},bIsLast:{}", JSON.toJSONString(pSettlementInfoConfirm), JSON.toJSONString(pRspInfo), nRequestID,bIsLast);
+            logCallback("OnRspSettlementInfoConfirm", nRequestID, bIsLast);
             handleResponse(pSettlementInfoConfirm, pRspInfo, nRequestID, bIsLast);
         }
 
@@ -423,7 +501,7 @@ public class TdApi implements LifeCycle {
          */
         @Override
         public void OnRspOrderInsert(CThostFtdcInputOrderField pInputOrder, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspOrderInsert pInputOrder:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pInputOrder), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspOrderInsert", nRequestID, bIsLast);
             if (pInputOrder != null) {
                 completeOrderRequest(pInputOrder.getOrderRef(), nRequestID, pInputOrder, pRspInfo);
             }
@@ -431,7 +509,7 @@ public class TdApi implements LifeCycle {
 
         @Override
         public void OnErrRtnOrderInsert(CThostFtdcInputOrderField pInputOrder, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnOrderInsert pInputOrder:{}, pRspInfo:{}", JSON.toJSONString(pInputOrder), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnOrderInsert", pRspInfo);
             OrderContext orderContext = null;
             if (pInputOrder != null) {
                 orderContext = completeOrderRequest(pInputOrder.getOrderRef(), pInputOrder.getRequestID(),
@@ -440,16 +518,20 @@ public class TdApi implements LifeCycle {
             if (orderContext != null && pRspInfo != null && pRspInfo.getErrorMsg() != null
                     && orderContext.markFailureNotified()) {
                 String localSymbol = SymbolUtils.localSymbol(pInputOrder.getInstrumentID(), pInputOrder.getExchangeID());
-                Direction direction = Objects.equals(String.valueOf(pInputOrder.getDirection()), String.valueOf(ctp4jConstants.THOST_FTDC_D_Buy)) ? Direction.BUY : Direction.SELL;
+                Direction direction = Objects.equals(String.valueOf(pInputOrder.getDirection()),
+                    Ctp.THOST_FTDC_D_Buy) ? Direction.BUY : Direction.SELL;
                 int volume = pInputOrder.getVolumeTotalOriginal();
-                Offset offset = Objects.equals(String.valueOf(pInputOrder.getCombOffsetFlag()), String.valueOf(ctp4jConstants.THOST_FTDC_OF_Open)) ? Offset.OPEN : Offset.CLOSE;
-                PostUtils.orderFail(localSymbol, offset, direction, volume, pRspInfo.getErrorMsg());
+                Offset offset = Objects.equals(pInputOrder.getCombOffsetFlag(), Ctp.THOST_FTDC_OF_Open)
+                    ? Offset.OPEN : Offset.CLOSE;
+                enqueueOrderFailureNotification(localSymbol, offset, direction, volume, pRspInfo.getErrorMsg());
             }
         }
 
         @Override
         public void OnRtnOrder(CThostFtdcOrderField pOrder) {
-            log.debug("OnRtnOrder orderStatus:{},pOrder:{}", pOrder.getStatusMsg(), JSON.toJSONString(pOrder));
+            LoggingContext.activateBase();
+            log.debug("event={} callback=OnRtnOrder orderRef={} status={}", LogEvents.CTP_CALLBACK,
+                pOrder.getOrderRef(), pOrder.getStatusMsg());
             if (pOrder.getFrontID() == frontId && pOrder.getSessionID() == sessionId) {
                 completeOrderRequest(pOrder.getOrderRef(), pOrder, null);
             }
@@ -462,194 +544,211 @@ public class TdApi implements LifeCycle {
 
         @Override
         public void OnRspOrderAction(CThostFtdcInputOrderActionField pInputOrderAction, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspOrderAction pInputOrderAction:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pInputOrderAction), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspOrderAction", nRequestID, bIsLast);
             handleResponse(pInputOrderAction, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspQryExchange(CThostFtdcExchangeField pExchange, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspQryExchange pExchange:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pExchange), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspQryExchange", nRequestID, bIsLast);
             handleResponse(pExchange, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspQryExchangeMarginRate(CThostFtdcExchangeMarginRateField pExchangeMarginRate, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspQryExchangeMarginRate pExchangeMarginRate:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pExchangeMarginRate), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspQryExchangeMarginRate", nRequestID, bIsLast);
             handleResponse(pExchangeMarginRate, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspQryExchangeMarginRateAdjust(CThostFtdcExchangeMarginRateAdjustField pExchangeMarginRateAdjust, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspQryExchangeMarginRateAdjust pExchangeMarginRateAdjust:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pExchangeMarginRateAdjust), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspQryExchangeMarginRateAdjust", nRequestID, bIsLast);
             handleResponse(pExchangeMarginRateAdjust, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspQryInstrument(CThostFtdcInstrumentField pInstrument, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspQryInstrument pInstrument:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pInstrument), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspQryInstrument", nRequestID, bIsLast);
             handleResponse(pInstrument, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspQryInstrumentMarginRate(CThostFtdcInstrumentMarginRateField pInstrumentMarginRate, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspQryInstrumentMarginRate pInstrumentMarginRate:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pInstrumentMarginRate), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspQryInstrumentMarginRate", nRequestID, bIsLast);
             handleResponse(pInstrumentMarginRate, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspQryInstrumentCommissionRate(CThostFtdcInstrumentCommissionRateField pInstrumentCommissionRate, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspQryInstrumentCommissionRate pInstrumentCommissionRate:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pInstrumentCommissionRate), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspQryInstrumentCommissionRate", nRequestID, bIsLast);
             handleResponse(pInstrumentCommissionRate, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspQryInvestorPosition(CThostFtdcInvestorPositionField pInvestorPosition, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspQryInvestorPosition pInvestorPosition:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pInvestorPosition), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspQryInvestorPosition", nRequestID, bIsLast);
             handleResponse(pInvestorPosition, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspQryInvestorPositionDetail(CThostFtdcInvestorPositionDetailField pInvestorPositionDetail, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspQryInvestorPositionDetail pInvestorPositionDetail:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pInvestorPositionDetail), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspQryInvestorPositionDetail", nRequestID, bIsLast);
             handleResponse(pInvestorPositionDetail, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspQryOrder(CThostFtdcOrderField pOrder, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspQryOrder pOrder:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pOrder), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspQryOrder", nRequestID, bIsLast);
             handleResponse(pOrder, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspQryProduct(CThostFtdcProductField pProduct, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspQryProduct pProduct:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pProduct), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspQryProduct", nRequestID, bIsLast);
             handleResponse(pProduct, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspQrySettlementInfo(CThostFtdcSettlementInfoField pSettlementInfo, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspQryProduct pSettlementInfo:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pSettlementInfo), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspQrySettlementInfo", nRequestID, bIsLast);
             handleResponse(pSettlementInfo, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspQryTrade(CThostFtdcTradeField pTrade, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspQryTrade pTrade:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pTrade), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspQryTrade", nRequestID, bIsLast);
             handleResponse(pTrade, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnFrontDisconnected(int nReason) {
-            log.debug("OnFrontDisconnected nReason:{}", nReason);
+            LoggingContext.activateBase();
+            log.warn("event={} callback=OnFrontDisconnected reason={}", LogEvents.CTP_CALLBACK, nReason);
         }
 
         @Override
         public void OnRspQryTradingAccount(CThostFtdcTradingAccountField pTradingAccount, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspQryTradingAccount pTradingAccount:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pTradingAccount), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logCallback("OnRspQryTradingAccount", nRequestID, bIsLast);
             handleResponse(pTradingAccount, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnErrRtnBankToFutureByFuture(CThostFtdcReqTransferField pReqTransfer, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnBankToFutureByFuture pReqTransfer:{}, pRspInfo:{}", JSON.toJSONString(pReqTransfer), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnBankToFutureByFuture", pRspInfo);
         }
 
         @Override
         public void OnErrRtnBatchOrderAction(CThostFtdcBatchOrderActionField pBatchOrderAction, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnBatchOrderAction pBatchOrderAction:{}, pRspInfo:{}", JSON.toJSONString(pBatchOrderAction), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnBatchOrderAction", pRspInfo);
         }
 
         @Override
         public void OnErrRtnCancelOffsetSetting(CThostFtdcCancelOffsetSettingField pCancelOffsetSetting, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnCancelOffsetSetting pCancelOffsetSetting:{}, pRspInfo:{}", JSON.toJSONString(pCancelOffsetSetting), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnCancelOffsetSetting", pRspInfo);
         }
 
         @Override
         public void OnErrRtnCombActionInsert(CThostFtdcInputCombActionField pInputCombAction, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnCombActionInsert pInputCombAction:{}, pRspInfo:{}", JSON.toJSONString(pInputCombAction), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnCombActionInsert", pRspInfo);
         }
 
         @Override
         public void OnErrRtnExecOrderAction(CThostFtdcExecOrderActionField pExecOrderAction, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnExecOrderAction pExecOrderAction:{}, pRspInfo:{}", JSON.toJSONString(pExecOrderAction), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnExecOrderAction", pRspInfo);
         }
 
         @Override
         public void OnErrRtnExecOrderInsert(CThostFtdcInputExecOrderField pInputExecOrder, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnExecOrderInsert pInputExecOrder:{}, pRspInfo:{}", JSON.toJSONString(pInputExecOrder), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnExecOrderInsert", pRspInfo);
         }
 
         @Override
         public void OnErrRtnForQuoteInsert(CThostFtdcInputForQuoteField pInputForQuote, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnForQuoteInsert pInputForQuote:{}, pRspInfo:{}", JSON.toJSONString(pInputForQuote), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnForQuoteInsert", pRspInfo);
         }
 
         @Override
         public void OnErrRtnFutureToBankByFuture(CThostFtdcReqTransferField pReqTransfer, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnFutureToBankByFuture pReqTransfer:{}, pRspInfo:{}", JSON.toJSONString(pReqTransfer), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnFutureToBankByFuture", pRspInfo);
         }
 
         @Override
         public void OnErrRtnOffsetSetting(CThostFtdcInputOffsetSettingField pInputOffsetSetting, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnOffsetSetting pInputOffsetSetting:{}, pRspInfo:{}", JSON.toJSONString(pInputOffsetSetting), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnOffsetSetting", pRspInfo);
         }
 
         @Override
         public void OnErrRtnOptionSelfCloseAction(CThostFtdcOptionSelfCloseActionField pOptionSelfCloseAction, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnOptionSelfCloseAction pOptionSelfCloseAction:{}, pRspInfo:{}", JSON.toJSONString(pOptionSelfCloseAction), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnOptionSelfCloseAction", pRspInfo);
         }
 
         @Override
         public void OnErrRtnOptionSelfCloseInsert(CThostFtdcInputOptionSelfCloseField pInputOptionSelfClose, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnOptionSelfCloseInsert pInputOptionSelfClose:{}, pRspInfo:{}", JSON.toJSONString(pInputOptionSelfClose), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnOptionSelfCloseInsert", pRspInfo);
         }
 
         @Override
         public void OnErrRtnQueryBankBalanceByFuture(CThostFtdcReqQueryAccountField pReqQueryAccount, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnQueryBankBalanceByFuture pReqQueryAccount:{}, pRspInfo:{}", JSON.toJSONString(pReqQueryAccount), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnQueryBankBalanceByFuture", pRspInfo);
         }
 
         @Override
         public void OnErrRtnOrderAction(CThostFtdcOrderActionField pOrderAction, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnOrderAction pOrderAction:{}, pRspInfo:{}", JSON.toJSONString(pOrderAction), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnOrderAction", pRspInfo);
         }
 
         @Override
         public void OnErrRtnQuoteAction(CThostFtdcQuoteActionField pQuoteAction, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnQuoteAction pQuoteAction:{}, pRspInfo:{}", JSON.toJSONString(pQuoteAction), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnQuoteAction", pRspInfo);
         }
 
         @Override
         public void OnErrRtnQuoteInsert(CThostFtdcInputQuoteField pInputQuote, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnQuoteInsert pInputQuote:{}, pRspInfo:{}", JSON.toJSONString(pInputQuote), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnQuoteInsert", pRspInfo);
         }
 
         @Override
         public void OnErrRtnRepealFutureToBankByFutureManual(CThostFtdcReqRepealField pReqRepeal, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnRepealFutureToBankByFutureManual pReqRepeal:{}, pRspInfo:{}", JSON.toJSONString(pReqRepeal), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnRepealFutureToBankByFutureManual", pRspInfo);
         }
 
         @Override
         public void OnErrRtnRepealBankToFutureByFutureManual(CThostFtdcReqRepealField pReqRepeal, CThostFtdcRspInfoField pRspInfo) {
-            log.debug("OnErrRtnRepealBankToFutureByFutureManual pReqRepeal:{}, pRspInfo:{}", JSON.toJSONString(pReqRepeal), JSON.toJSONString(pRspInfo));
+            logErrorCallback("OnErrRtnRepealBankToFutureByFutureManual", pRspInfo);
         }
 
         @Override
         public void OnRspError(CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
-            log.debug("OnRspError pRspInfo:{}, nRequestID:{}, bIsLast:{}", JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            logErrorCallback("OnRspError", pRspInfo);
             handleResponseIfPending(null, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRtnExecOrder(CThostFtdcExecOrderField pExecOrder) {
-            log.debug("OnRtnExecOrder pExecOrder:{}", JSON.toJSONString(pExecOrder));
+            LoggingContext.activateBase();
+            log.debug("event={} callback=OnRtnExecOrder", LogEvents.CTP_CALLBACK);
 
         }
 
         @Override
         public void OnRtnTrade(CThostFtdcTradeField pTrade) {
-            log.debug("OnRtnTrade pTrade:{}", JSON.toJSONString(pTrade));
+            LoggingContext.activateBase();
+            log.debug("event={} callback=OnRtnTrade", LogEvents.CTP_CALLBACK);
 
+        }
+
+        private void logCallback(String callback, int requestId, boolean isLast) {
+            LoggingContext.activateBase();
+            if (isLast) {
+                log.debug("event={} callback={} ctpRequestId={} last=true", LogEvents.CTP_CALLBACK, callback,
+                    requestId);
+            }
+        }
+
+        private void logErrorCallback(String callback, CThostFtdcRspInfoField responseInfo) {
+            LoggingContext.activateBase();
+            int errorId = responseInfo == null ? -1 : responseInfo.getErrorID();
+            log.warn("event={} callback={} errorId={}", LogEvents.CTP_CALLBACK_ERROR, callback, errorId);
         }
 
         private OrderContext completeOrderRequest(String orderRef, Object data, CThostFtdcRspInfoField responseInfo) {

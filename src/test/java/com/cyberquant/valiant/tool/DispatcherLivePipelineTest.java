@@ -5,8 +5,10 @@ import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.Strategy;
 import com.cyberquant.valiant.type.Bar;
 import com.cyberquant.valiant.type.BarType;
+import com.cyberquant.valiant.type.Contract;
 import com.cyberquant.valiant.type.Exchange;
 import com.cyberquant.valiant.type.Tick;
+import com.cyberquant.valiant.utils.ContractUtils;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -55,8 +57,8 @@ public class DispatcherLivePipelineTest {
         Dispatcher dispatcher = initializedDispatcher(List.of(strategy), root);
 
         try {
-            assertTrue(dispatcher.dispatchIfAccepted(tick(NOW.withSecond(1), 100D, 100)));
-            assertTrue(dispatcher.dispatchIfAccepted(tick(NOW.withSecond(59), 105D, 110)));
+            assertTrue(dispatcher.dispatchIfAccepted(tick(NOW.withSecond(1), 100D, 0)));
+            assertTrue(dispatcher.dispatchIfAccepted(tick(NOW.withSecond(59), 105D, 10)));
 
             dispatcher.runMinuteBarCycle(NOW.plusMinutes(1));
 
@@ -191,7 +193,7 @@ public class DispatcherLivePipelineTest {
         store.persistAll(List.of(previousDay));
         store.saveCheckpoint("delivery-MINUTE-20260715", previousDay.getTime());
         store.saveCheckpoint("recovered-20260715", previousDay.getTime());
-        store.saveCheckpoint("ready-DAY-20260715", NOW.minusDays(1).withHour(15).withMinute(0));
+        store.saveCheckpoint("ready-DAY-20260715-FG609", NOW.minusDays(1).withHour(15).withMinute(0));
         AtomicInteger deliveredDays = new AtomicInteger();
         Strategy strategy = new Strategy() {
             @Override
@@ -204,7 +206,7 @@ public class DispatcherLivePipelineTest {
         Dispatcher dispatcher = initializedDispatcher(List.of(strategy), root);
         try {
             assertEquals(1, deliveredDays.get());
-            assertTrue(store.loadCheckpoint("delivery-DAY-20260715").isPresent());
+            assertTrue(store.loadCheckpoint("delivery-DAY-20260715-FG609").isPresent());
         } finally {
             dispatcher.destroy();
         }
@@ -266,17 +268,247 @@ public class DispatcherLivePipelineTest {
             CLOCK, 300L);
         dispatcher.init();
         try {
-            assertTrue(dispatcher.dispatchIfAccepted(tick(start.withSecond(1), 100D, 100)));
-            assertTrue(dispatcher.dispatchIfAccepted(tick(start.withSecond(59), 101D, 110)));
-            assertTrue(dispatcher.dispatchIfAccepted(tick(start.plusMinutes(1).withSecond(1), 102D, 110)));
-            assertTrue(dispatcher.dispatchIfAccepted(tick(start.plusMinutes(1).withSecond(59), 103D, 120)));
-            assertTrue(dispatcher.dispatchIfAccepted(tick(start.plusMinutes(2).withSecond(1), 104D, 120)));
-            assertTrue(dispatcher.dispatchIfAccepted(tick(start.plusMinutes(2).withSecond(59), 105D, 130)));
+            assertTrue(dispatcher.dispatchIfAccepted(tick(start.withSecond(1), 100D, 0)));
+            assertTrue(dispatcher.dispatchIfAccepted(tick(start.withSecond(59), 101D, 10)));
+            assertTrue(dispatcher.dispatchIfAccepted(tick(start.plusMinutes(1).withSecond(1), 102D, 10)));
+            assertTrue(dispatcher.dispatchIfAccepted(tick(start.plusMinutes(1).withSecond(59), 103D, 20)));
+            assertTrue(dispatcher.dispatchIfAccepted(tick(start.plusMinutes(2).withSecond(1), 104D, 20)));
+            assertTrue(dispatcher.dispatchIfAccepted(tick(start.plusMinutes(2).withSecond(59), 105D, 30)));
 
             dispatcher.runMinuteBarCycle(start.plusMinutes(3).plusSeconds(10));
 
             assertTrue(delivered.await(2, TimeUnit.SECONDS));
             assertEquals(List.of(start, start.plusMinutes(1), start.plusMinutes(2)), deliveredTimes);
+        } finally {
+            dispatcher.destroy();
+        }
+    }
+
+    @Test
+    public void failedEarlierMinuteCannotBeSkippedByLaterCheckpoint() throws Exception {
+        AtomicInteger minuteCallbacks = new AtomicInteger();
+        AtomicInteger batchCallbacks = new AtomicInteger();
+        CountDownLatch failureObserved = new CountDownLatch(1);
+        Strategy strategy = new Strategy() {
+            @Override
+            public void onBar(Bar bar) {
+                if (bar.getType() != BarType.MINUTE) {
+                    return;
+                }
+                if (minuteCallbacks.incrementAndGet() == 1) {
+                    failureObserved.countDown();
+                    throw new IllegalStateException("injected first-minute failure");
+                }
+            }
+
+            @Override
+            public void onBatch(List<Bar> batch) {
+                batchCallbacks.incrementAndGet();
+            }
+        };
+        java.nio.file.Path root = temporaryFolder.newFolder("failed-checkpoint").toPath();
+        configureTradingDay();
+        Dispatcher dispatcher = new Dispatcher(List.of(strategy), root, CLOCK, 300L);
+        dispatcher.init();
+        MinuteBarStore store = new MinuteBarStore(root.resolve("journal"));
+        try {
+            assertTrue(dispatcher.dispatchIfAccepted(tick(NOW.withSecond(1), 100D, 0)));
+            assertTrue(dispatcher.dispatchIfAccepted(tick(NOW.withSecond(59), 101D, 10)));
+            assertTrue(dispatcher.dispatchIfAccepted(tick(NOW.plusMinutes(1).withSecond(1), 102D, 10)));
+            assertTrue(dispatcher.dispatchIfAccepted(tick(NOW.plusMinutes(1).withSecond(59), 103D, 20)));
+
+            dispatcher.runMinuteBarCycle(NOW.plusMinutes(2));
+
+            assertTrue(failureObserved.await(2, TimeUnit.SECONDS));
+            assertFalse(dispatcher.isHealthy());
+            assertEquals(1, minuteCallbacks.get());
+            assertEquals(0, batchCallbacks.get());
+            assertTrue(store.loadCheckpoint("delivery-MINUTE-20260716").isEmpty());
+        } finally {
+            dispatcher.destroy();
+        }
+    }
+
+    @Test
+    public void delayedMultiSymbolCycleDeliversOneSortedBatchPerMinute() throws Exception {
+        List<List<String>> batches = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        CountDownLatch delivered = new CountDownLatch(2);
+        Strategy strategy = new Strategy() {
+            @Override
+            public void onBatch(List<Bar> batch) {
+                if (batch.getFirst().getType() == BarType.MINUTE) {
+                    batches.add(batch.stream().map(bar -> bar.getTime() + "|" + bar.getSymbol()).toList());
+                    delivered.countDown();
+                }
+            }
+        };
+        configureTradingDay();
+        Dispatcher dispatcher = new Dispatcher(List.of(strategy), temporaryFolder.newFolder("sorted-batch").toPath(),
+            CLOCK, 300L);
+        dispatcher.init();
+        try {
+            for (String symbol : List.of("B609", "A609")) {
+                assertTrue(dispatcher.dispatchIfAccepted(tick(symbol, NOW.withSecond(1), 100D, 0)));
+                assertTrue(dispatcher.dispatchIfAccepted(tick(symbol, NOW.withSecond(59), 101D, 10)));
+                assertTrue(dispatcher.dispatchIfAccepted(tick(symbol, NOW.plusMinutes(1).withSecond(1), 102D, 10)));
+                assertTrue(dispatcher.dispatchIfAccepted(tick(symbol, NOW.plusMinutes(1).withSecond(59), 103D, 20)));
+            }
+
+            dispatcher.runMinuteBarCycle(NOW.plusMinutes(2));
+
+            assertTrue(delivered.await(2, TimeUnit.SECONDS));
+            assertEquals(List.of(
+                List.of(NOW + "|A609", NOW + "|B609"),
+                List.of(NOW.plusMinutes(1) + "|A609", NOW.plusMinutes(1) + "|B609")), batches);
+        } finally {
+            dispatcher.destroy();
+        }
+    }
+
+    @Test
+    public void knownZeroBaselineProducesCorrectNextMinuteVolume() throws Exception {
+        Clock midMinuteClock = Clock.fixed(Instant.parse("2026-07-16T02:10:30Z"), ZoneId.of("Asia/Shanghai"));
+        AtomicReference<Bar> delivered = new AtomicReference<>();
+        CountDownLatch completed = new CountDownLatch(1);
+        Strategy strategy = new Strategy() {
+            @Override
+            public void onBar(Bar bar) {
+                if (bar.getType() == BarType.MINUTE) {
+                    delivered.set(Bar.copyOf(bar));
+                    completed.countDown();
+                }
+            }
+        };
+        configureTradingDay();
+        Dispatcher dispatcher = new Dispatcher(List.of(strategy), temporaryFolder.newFolder("zero-baseline").toPath(),
+            midMinuteClock, 300L);
+        dispatcher.init();
+        try {
+            assertTrue(dispatcher.dispatchIfAccepted(tick(NOW.withSecond(30), 100D, 0)));
+            dispatcher.runMinuteBarCycle(NOW.plusMinutes(1));
+            assertTrue(dispatcher.dispatchIfAccepted(tick(NOW.plusMinutes(1).withSecond(1), 101D, 0)));
+            assertTrue(dispatcher.dispatchIfAccepted(tick(NOW.plusMinutes(1).withSecond(59), 102D, 5)));
+
+            dispatcher.runMinuteBarCycle(NOW.plusMinutes(2));
+
+            assertTrue(completed.await(2, TimeUnit.SECONDS));
+            assertEquals(5, delivered.get().getVolume());
+        } finally {
+            dispatcher.destroy();
+        }
+    }
+
+    @Test
+    public void serializedCtpStreamRejectsBackwardEventTime() throws Exception {
+        Clock midMinuteClock = Clock.fixed(Instant.parse("2026-07-16T02:10:30Z"), ZoneId.of("Asia/Shanghai"));
+        configureTradingDay();
+        Dispatcher dispatcher = new Dispatcher(List.of(), temporaryFolder.newFolder("ordered-ctp-stream").toPath(),
+            midMinuteClock, 300L);
+        dispatcher.init();
+        try {
+            assertTrue(dispatcher.dispatchIfAccepted(tick(NOW.plusMinutes(1).withSecond(50), 103D, 120)));
+            assertFalse(dispatcher.dispatchIfAccepted(tick(NOW.plusMinutes(1).withSecond(10), 101D, 110)));
+
+            assertFalse(dispatcher.isHealthy());
+            assertEquals(1L, dispatcher.healthSnapshot().rejectedTicks());
+        } finally {
+            dispatcher.destroy();
+        }
+    }
+
+    @Test
+    public void tradingDaySwitchEvictsCompletedSeriesState() throws Exception {
+        Dispatcher dispatcher = initializedDispatcher(List.of(),
+            temporaryFolder.newFolder("trading-day-state-eviction").toPath());
+        try {
+            assertTrue(dispatcher.dispatchIfAccepted(tick(NOW.withSecond(1), 100D, 0)));
+            dispatcher.runMinuteBarCycle(NOW.plusMinutes(1));
+            assertEquals(1, mapSize(dispatcher, "lastAcceptedTicks"));
+            assertEquals(1, mapSize(dispatcher, "symbolLocks"));
+
+            dispatcher.prepareTradingDay("20260717");
+
+            assertEquals(0, mapSize(dispatcher, "lastAcceptedTicks"));
+            assertEquals(0, mapSize(dispatcher, "symbolLocks"));
+        } finally {
+            dispatcher.destroy();
+        }
+    }
+
+    @Test
+    public void positivePriceBelowOneIsAccepted() throws Exception {
+        Dispatcher dispatcher = initializedDispatcher(List.of(), temporaryFolder.newFolder("sub-unit-price").toPath());
+        try {
+            assertTrue(dispatcher.dispatchIfAccepted(tick("OPT609", NOW, 0.2D, 0)));
+        } finally {
+            dispatcher.destroy();
+        }
+    }
+
+    @Test
+    public void cffexTreasuryDayBarWaitsUntilFifteenFifteen() throws Exception {
+        String symbol = "T9912";
+        Clock fifteenHundred = Clock.fixed(Instant.parse("2026-07-16T07:00:00Z"), ZoneId.of("Asia/Shanghai"));
+        java.nio.file.Path root = temporaryFolder.newFolder("treasury-close").toPath();
+        MinuteBarStore store = new MinuteBarStore(root.resolve("journal"));
+        Bar minute = MinuteBarStoreTest.bar(symbol, LocalDateTime.of(2026, 7, 16, 14, 59), 100D, 10);
+        minute.setExchange(Exchange.CFFEX);
+        store.persistAll(List.of(minute));
+        store.saveCheckpoint("delivery-MINUTE-20260716", minute.getTime());
+        ContractUtils.put(Contract.builder().symbol(symbol).exchange(Exchange.CFFEX)
+            .expireDate(LocalDateTime.of(2099, 12, 10, 0, 0)).build());
+        AtomicInteger deliveredDays = new AtomicInteger();
+        CountDownLatch delivered = new CountDownLatch(1);
+        Strategy strategy = new Strategy() {
+            @Override
+            public void onBar(Bar bar) {
+                if (bar.getType() == BarType.DAY) {
+                    deliveredDays.incrementAndGet();
+                    delivered.countDown();
+                }
+            }
+        };
+        configureTradingDay();
+        Dispatcher dispatcher = new Dispatcher(List.of(strategy), root, fifteenHundred, 3600L);
+        dispatcher.init();
+        try {
+            assertEquals(0, deliveredDays.get());
+
+            dispatcher.runMinuteBarCycle(LocalDateTime.of(2026, 7, 16, 15, 15));
+
+            assertTrue(delivered.await(2, TimeUnit.SECONDS));
+            assertEquals(1, deliveredDays.get());
+        } finally {
+            dispatcher.destroy();
+        }
+    }
+
+    @Test
+    public void persistedReadinessCutoffControlsRecoveryContent() throws Exception {
+        Clock afterPersistedCutoff = Clock.fixed(Instant.parse("2026-07-16T06:30:00Z"),
+            ZoneId.of("Asia/Shanghai"));
+        java.nio.file.Path root = temporaryFolder.newFolder("persisted-cutoff").toPath();
+        MinuteBarStore store = new MinuteBarStore(root.resolve("journal"));
+        Bar included = MinuteBarStoreTest.bar("FG609", LocalDateTime.of(2026, 7, 16, 13, 59), 100D, 10);
+        Bar excluded = MinuteBarStoreTest.bar("FG609", LocalDateTime.of(2026, 7, 16, 14, 1), 101D, 20);
+        store.persistAll(List.of(included, excluded));
+        store.saveCheckpoint("delivery-MINUTE-20260716", excluded.getTime());
+        store.saveCheckpoint("ready-DAY-20260716-FG609", LocalDateTime.of(2026, 7, 16, 14, 0));
+        AtomicReference<Bar> deliveredDay = new AtomicReference<>();
+        Strategy strategy = new Strategy() {
+            @Override
+            public void onBar(Bar bar) {
+                if (bar.getType() == BarType.DAY) {
+                    deliveredDay.set(Bar.copyOf(bar));
+                }
+            }
+        };
+        configureTradingDay();
+        Dispatcher dispatcher = new Dispatcher(List.of(strategy), root, afterPersistedCutoff);
+        dispatcher.init();
+        try {
+            assertEquals(100D, deliveredDay.get().getClose(), 0D);
+            assertTrue(store.loadCheckpoint("delivery-DAY-20260716-FG609").isPresent());
         } finally {
             dispatcher.destroy();
         }
@@ -314,8 +546,18 @@ public class DispatcherLivePipelineTest {
         tradingDay.set(app, NOW);
     }
 
+    private static int mapSize(Dispatcher dispatcher, String fieldName) throws Exception {
+        Field field = Dispatcher.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        return ((java.util.Map<?, ?>) field.get(dispatcher)).size();
+    }
+
     private static Tick tick(LocalDateTime time, double price, int volume) {
-        return Tick.builder().tradingDay("20260716").time(time).symbol("FG609").exchange(Exchange.CZCE)
+        return tick("FG609", time, price, volume);
+    }
+
+    private static Tick tick(String symbol, LocalDateTime time, double price, int volume) {
+        return Tick.builder().tradingDay("20260716").time(time).symbol(symbol).exchange(Exchange.CZCE)
             .lastPrice(price).volume(volume).openInterest(100).build();
     }
 

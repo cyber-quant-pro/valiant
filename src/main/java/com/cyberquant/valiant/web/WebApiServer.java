@@ -1,6 +1,7 @@
 package com.cyberquant.valiant.web;
 
 import com.cyberquant.valiant.LifeCycle;
+import com.cyberquant.valiant.logging.LoggingContext;
 import com.sun.net.httpserver.HttpServer;
 import lombok.extern.slf4j.Slf4j;
 
@@ -66,6 +67,12 @@ public final class WebApiServer implements LifeCycle {
         HttpServer currentServer = server;
         server = null;
         if (currentServer != null) {
+            try {
+                api.onServerStopping();
+            } catch (RuntimeException e) {
+                log.warn("{} API cleanup failed: type={}", config.threadNamePrefix(),
+                    e.getClass().getSimpleName(), e);
+            }
             currentServer.stop(0);
         }
 
@@ -138,7 +145,8 @@ public final class WebApiServer implements LifeCycle {
 
     private ExecutorService createExecutor() {
         ThreadFactory threadFactory = runnable -> {
-            Thread thread = new Thread(runnable, config.threadNamePrefix() + "-" + threadCounter.incrementAndGet());
+            Thread thread = new Thread(LoggingContext.wrap(runnable),
+                config.threadNamePrefix() + "-" + threadCounter.incrementAndGet());
             thread.setUncaughtExceptionHandler((current, throwable) ->
                 log.error("Uncaught exception in {}", current.getName(), throwable));
             return thread;
@@ -149,7 +157,7 @@ public final class WebApiServer implements LifeCycle {
 
     private CompletableFuture<Void> watchTermination(ExecutorService currentExecutor) {
         CompletableFuture<Void> completion = new CompletableFuture<>();
-        Thread watcher = new Thread(() -> {
+        Thread watcher = new Thread(LoggingContext.wrap(() -> {
             try {
                 while (!currentExecutor.awaitTermination(1, TimeUnit.DAYS)) {
                     // Continue waiting until all old requests leave the executor.
@@ -159,7 +167,7 @@ public final class WebApiServer implements LifeCycle {
                 Thread.currentThread().interrupt();
                 completion.completeExceptionally(e);
             }
-        }, config.threadNamePrefix() + "-termination-watcher");
+        }), config.threadNamePrefix() + "-termination-watcher");
         watcher.setDaemon(true);
         watcher.setUncaughtExceptionHandler((thread, throwable) -> completion.completeExceptionally(throwable));
         watcher.start();

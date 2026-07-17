@@ -1,7 +1,7 @@
 # 实施任务清单
 
 > 由 `spec.md` 生成  
-> 任务总数: 5  
+> 任务总数: 7
 > 核心原则: 分别修复生命周期、请求关联和行情时序，再用集成测试统一验证线程与数据契约
 
 ## 依赖关系总览
@@ -14,6 +14,10 @@ Task 3（修复 bar 聚合与回调时序）
 Task 4（补充自动化测试） ← 依赖 Task 1、2、3
                  ↓
 Task 5（实盘行情与 Bar 管线加固） ← 依赖 Task 1、2、3、4
+                 ↓
+Task 6（修复实盘 Bar 交付与聚合关键风险） ← 依赖 Task 5
+                 ↓
+Task 7（移除 CTP 回调中的同步 webhook） ← 依赖 Task 2
 
 ## 变更影响概览
 
@@ -49,6 +53,17 @@ Task 5（实盘行情与 Bar 管线加固） ← 依赖 Task 1、2、3、4
 | `src/main/java/com/cyberquant/valiant/utils/RequestUtils.java` | 修改 | Task 5 | 断线时异常完成 MD 固定请求 ID |
 | `src/test/java/com/cyberquant/valiant/tool/DispatcherTest.java` | 修改 | Task 5 | 适配事件时间窗口内部状态并保留原回归测试 |
 | `pom.xml` | 修改 | Task 5 | 固定 Java 22 release、编译器和 JDK 25 可用的 Lombok processor |
+| `src/main/java/com/cyberquant/valiant/tool/BarSessionCalendar.java` | 新建 | Task 6 | 合约级收盘时间和聚合截止点 |
+| `src/main/java/com/cyberquant/valiant/tool/Dispatcher.java` | 修改 | Task 6 | 连续 checkpoint、确定性批次、TAIL/DAY 恢复和并发状态 |
+| `src/main/java/com/cyberquant/valiant/type/Contract.java` | 修改 | Task 6 | 提供国债最后交易日收盘判断所需到期日 |
+| `src/main/java/com/cyberquant/valiant/App.java` | 修改 | Task 6 | 统一回测排序、交易日与快照隔离契约 |
+| `src/main/java/com/cyberquant/valiant/tool/MinuteBarStore.java` | 修改 | Task 6 | 返回批次真实最大分钟元数据 |
+| `src/test/java/com/cyberquant/valiant/tool/DispatcherLivePipelineTest.java` | 修改 | Task 6 | 故障水位、TAIL/DAY 和批次一致性测试 |
+| `src/test/java/com/cyberquant/valiant/tool/BarSessionCalendarTest.java` | 新建 | Task 6 | 多品种收盘时间测试 |
+| `src/test/java/com/cyberquant/valiant/AppReplayTest.java` | 新建 | Task 6 | 回测排序、交易日与快照隔离测试 |
+| `src/main/java/com/cyberquant/valiant/adapter/TdApi.java` | 修改 | Task 7 | 报单失败通知投递到自有有界串行执行器 |
+| `src/main/java/com/cyberquant/valiant/utils/PostUtils.java` | 修改 | Task 7 | webhook 网络调用增加总超时 |
+| `src/test/java/com/cyberquant/valiant/adapter/TdApiNotificationTest.java` | 新建 | Task 7 | 验证慢 webhook 不阻塞 CTP 回调侧投递 |
 
 ### 受影响接口
 
@@ -203,6 +218,50 @@ Task 5（实盘行情与 Bar 管线加固） ← 依赖 Task 1、2、3、4
   - [x] 5.4: 实现 MdApi 恢复状态机和 Action 开仓保护
   - [x] 5.5: 补齐边界、故障注入和恢复测试
 
+### 任务 6: [x] 修复实盘 Bar 交付与聚合关键风险
+- 文件: `BarSessionCalendar.java`（新建）、`Dispatcher.java`（修改）、`Contract.java`（修改）、`App.java`（修改）、`MinuteBarStore.java`（修改）、专项测试（新增/修改）
+- 依赖: Task 5
+- spec 映射: 3.1、3.2
+- 说明: 修复专项复核确认的资金安全风险，确保失败 checkpoint 不被越过、TAIL/DAY 使用合约级确定性截止点，并统一实时、恢复和回测分发契约。
+- context:
+  - `Dispatcher.java:runMinuteBarCycle/BatchAcknowledgement` — 分钟批次和交付水位
+  - `Dispatcher.java:runTradingDayAggregate/replayClosedTradingDayAggregates` — TAIL/DAY 生成与恢复
+  - `MinuteBarStore.java:latestStoredMinute` — WAL 恢复元数据
+  - `App.java:replay` — 回测回调契约
+- 验收标准:
+  - [x] Java 22 下 Bar 专项测试和全量测试通过
+  - [x] 较早分钟回调失败后，较晚分钟不得推进同一交付流 checkpoint
+  - [x] TAIL/DAY 按合约收盘时间生成，15:15 品种不在 15:00 提前完成
+  - [x] TAIL readiness 持久化合约级截止点，恢复重建内容与实时一致
+  - [x] 实时、恢复和回测均按交易日、分钟、symbol 确定性分批
+  - [x] 零累计量基线、低于 1 的合法价格和共享可变 Bar 均有回归测试
+  - [x] Code Review PASS
+- 子任务:
+  - [x] 6.1: 实现连续交付水位和失败流阻断
+  - [x] 6.2: 实现合约交易时段与确定性 TAIL/DAY cutoff
+  - [x] 6.3: 统一实时、恢复和回测分发契约
+  - [x] 6.4: 修复累计量基线、价格校验和共享状态并发边界
+  - [x] 6.5: 补充故障注入、跨品种和回测一致性测试
+
+### 任务 7: [x] 移除 CTP 回调中的同步 webhook
+- 文件: `TdApi.java`（修改）、`PostUtils.java`（修改）、`TdApiNotificationTest.java`（新增）
+- 依赖: Task 2
+- spec 映射: 1.2、3.1、3.2
+- 说明: 报单错误回调只复制通知所需字段并非阻塞投递，避免 webhook 网络延迟阻塞同一 TD API 实例的后续回调。
+- context:
+  - `TdApi.java:OnErrRtnOrderInsert()` — CTP 报单错误串行回调
+  - `PostUtils.java:orderFail/feishuPost()` — webhook 同步网络调用
+- 验收标准:
+  - [x] 慢 webhook 不阻塞报单错误回调侧通知投递
+  - [x] 通知执行器有界、单线程有序且由 TdApi 销毁
+  - [x] webhook HTTP 调用具有总超时，队列拒绝有明确日志
+  - [x] Java 22 专项测试和全量测试通过
+  - [x] Code Review PASS
+- 子任务:
+  - [x] 7.1: 增加 TdApi 自有的有界通知执行器和安全关闭
+  - [x] 7.2: 为 webhook 设置总超时并保持异常隔离
+  - [x] 7.3: 增加慢 webhook 非阻塞回归测试
+
 ### 外部实盘上线门禁（不属于本地代码完成条件）
 
 - [ ] 使用独立行情源进行 golden-bar 对账
@@ -214,9 +273,9 @@ Task 5（实盘行情与 Bar 管线加固） ← 依赖 Task 1、2、3、4
 | Spec 章节 | 任务 | 说明 |
 |-----------|------|------|
 | 1.1 | Task 1, 2, 3 | 对应生命周期、Future 和 bar 时序故障 |
-| 1.2 | Task 1, 2, 3 | 对应三条现有调用链 |
+| 1.2 | Task 1, 2, 3, 7 | 对应三条现有调用链和 TD 错误通知路径 |
 | 1.3 | Task 1, 2, 3, 4 | 对应跨日、请求并发和行情回调场景 |
-| 2 | Task 1, 2, 3, 4, 5 | 实现并验证全部修复目标与实盘准入保护 |
+| 2 | Task 1, 2, 3, 4, 5, 6, 7 | 实现并验证全部修复目标与实盘准入保护 |
 | 2.1 | 无 | 非目标仅保留鉴权、offset 等其他审查问题 |
-| 3.1 | Task 1, 2, 3, 4, 5 | 覆盖全部功能性需求及行为测试 |
-| 3.2 | Task 1, 2, 3, 4, 5 | 覆盖 Java 22、线程、并发、恢复和实盘准入约束 |
+| 3.1 | Task 1, 2, 3, 4, 5, 6, 7 | 覆盖全部功能性需求及行为测试 |
+| 3.2 | Task 1, 2, 3, 4, 5, 6, 7 | 覆盖 Java 22、线程、并发、恢复和实盘准入约束 |

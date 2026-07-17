@@ -3,6 +3,7 @@ package com.cyberquant.valiant.utils;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.cyberquant.gallant.CThostFtdcRspInfoField;
+import com.cyberquant.valiant.logging.LogEvents;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 
@@ -80,8 +81,10 @@ public class RequestUtils {
 
     public static <T> void handleResponse(T data, CThostFtdcRspInfoField responseInfo, int requestId, boolean isLast) {
         if (!handleResponseIfPending(data, responseInfo, requestId, isLast)) {
-            log.warn("request id:{}没有找到对应的future,数据为:{},响应为:{},", requestId,
-                    JSON.toJSONString(data), JSON.toJSONString(responseInfo));
+            String dataType = data == null ? "null" : data.getClass().getSimpleName();
+            int errorId = responseInfo == null ? 0 : responseInfo.getErrorID();
+            log.warn("event={} ctpRequestId={} dataType={} errorId={}", LogEvents.CTP_RESPONSE_ORPHAN, requestId,
+                dataType, errorId);
         }
     }
 

@@ -1,8 +1,8 @@
-# Task 5 Code Review Report: 实盘行情与 Bar 管线加固
+# Task 5 Code Review Report: Bar 汇总生成与分发专项复核
 
-> **Review Date**: 2026-07-16
+> **Review Date**: 2026-07-17
 > **Task**: Task 5 — 实盘行情与 Bar 管线加固
-> **Scope**: valiant，约 25 个代码/测试/构建文件，约 +5492/-867 行
+> **Scope**: valiant，7 个生产文件、4 个测试文件及关联设计文档
 > **Reviewers**: 2 并行 reviewer（correctness-reviewer + quality-reviewer）
 
 ---
@@ -11,25 +11,23 @@
 
 ### 改动文件清单
 
-1. `Dispatcher.java`、`MinuteBarStore.java` — 事件时间窗口、WAL、跨日恢复、FIFO、checkpoint、健康与开仓屏障。
-2. `MdApi.java`、`TdApi.java`、`RequestUtils.java` — 连接代次、订阅/退订关联、Future 全路径完成、原生报单最终门禁。
-3. `Tick.java`、`Bar.java`、`Strategy.java` — 严格解析、防御性快照和至少一次幂等契约。
-4. `App.java`、`AutoScheduler.java`、`RenkoDispatcher.java`、`WebServer.java` — 生命周期、优雅排空和安全 HTTP 边界。
-5. `Action.java`、`FileUtils.java`、`PostUtils.java` — fail-closed 开仓、严格文件读取和通知异常隔离。
-6. `pom.xml`、8 个测试类 — 可重复构建及正常、边界、异常、并发、恢复测试。
+1. `Dispatcher.java` — Tick 窗口、分钟/高级别 Bar、Strategy FIFO、checkpoint 与恢复。
+2. `MinuteBarStore.java` — 分钟 Bar WAL、CRC、原子提交和恢复元数据。
+3. `Tick.java`、`Bar.java`、`Strategy.java` — 行情解析、Bar 模型和回调契约。
+4. `MdApi.java` — 行情接入、交易日准备和就绪状态。
+5. `App.java` — 回测 Bar 分组与 Strategy 分发。
+6. 4 个 Bar 专项测试类 — 分钟窗口、WAL、回放和 Tick 边界测试。
 
 ### 关联文档
 
-- Spec: `spec.md` §2–3（目标、功能性与非功能性需求）
+- Spec: `spec.md` §3.1–3.2（Bar 正确性、恢复、FIFO 和实盘准入）
 - Tasks: `tasks.md` Task 5（5 个子任务、9 个代码验收标准）
 
 ### 关键设计决策（如有用户确认）
 
-1. 分钟 Bar 使用批次 WAL 作为权威数据，CSV 仅保留兼容读取。
-2. Strategy 回调采用单 Strategy 有界 FIFO；Bar 先落盘再回调。
-3. 崩溃恢复采用至少一次语义，Strategy 按 `tradingDay + symbol + type + time` 幂等。
-4. 恢复完成、行情新鲜且已有完整分钟 Bar 后才允许开仓；平仓、撤单保持可用。
-5. 交易 HTTP 默认关闭；启用时只允许 loopback、强认证和防重放请求。
+1. 分钟 Bar WAL 是权威数据源，回调采用至少一次语义。
+2. Strategy 以 `tradingDay + symbol + type + time` 作为幂等键。
+3. 无 Tick 不生成分钟 Bar；连接和行情新鲜度用于开仓保护。
 
 ---
 
@@ -37,73 +35,80 @@
 
 ### 2.1 性能类 (Performance)
 
-**F-01** (P1) — 共享 executor 拒绝和无界待处理 Tick 会造成丢事件或内存增长
-- **位置**: `Dispatcher.java`
-- **问题**: 原实现没有按 Strategy 的独立容量与全局 Tick 水位。
-- **证据**: 多 Strategy 共用任务队列，拒绝发生时无法回滚已记录 Tick。
+**F-10** (P2) — Tick 热点路径使用全局锁并反复扫描窗口
+- **位置**: `Dispatcher.java:234-261,264-326`
+- **问题**: 所有品种先进入同一个 `publicationLock`，累计量校验对保留 Tick 多次线性扫描。
+- **证据**: 多品种、高 Tick 速率或调度延迟时，接收成本随窗口积压增长；当前没有吞吐基准证明 100,000 Tick 水位足够。
 
 ### 2.2 健壮性类 (Robustness)
 
-**F-02** (P0) — Bar 屏障不在 Strategy FIFO 的真实位置
-- **位置**: `Dispatcher.java`
-- **问题**: 下一分钟 Tick 可能先于上一分钟 Bar 回调。
-- **证据**: 存储 Future 与回调任务分离排队。
+**F-01** (P0) — Strategy 失败批次可被后续 checkpoint 越过
+- **位置**: `Dispatcher.java:211-261,881-899,1074-1090,1507-1524`
+- **问题**: 某分钟回调失败时不推进 checkpoint，但 `acceptTick()` 和分钟任务没有阻止降级后的继续处理；后续成功分钟会把同类型、同交易日 checkpoint 推进到更晚时间。
+- **证据**: 重启仅重放 `bar.time > checkpoint`，因此失败分钟会被永久跳过，破坏至少一次语义。
 
-**F-03** (P0) — WAL 缺少强原子 rename、目录 fsync 与完整校验
-- **位置**: `MinuteBarStore.java`
-- **问题**: 崩溃可能留下半提交记录或静默降级。
-- **证据**: 初版存在非原子 fallback，且未校验文件名/正文 CRC。
+**F-02** (P0) — TAIL 重放可能缺失或以同一幂等键生成不同内容
+- **位置**: `Dispatcher.java:695-731,1162-1177,1211-1218`
+- **问题**: TAIL readiness 只在 14:59:03 任务运行时写入；任务前后崩溃可能漏发。readiness 只记录时间，不固化聚合截止点，恢复时却重新聚合交易日全部分钟 Bar。
+- **证据**: 实时 TAIL 通常只含 14:58 及之前分钟，稍后恢复可能把 14:59 分钟纳入，但 Bar 幂等键仍相同。
 
-**F-04** (P1) — 累计量回退和交易日窗口隔离不足
-- **位置**: `Dispatcher.java`
-- **问题**: 重启基线、同时间戳回退和跨交易日 symbol 状态可能污染 Bar。
-- **证据**: 仅使用 symbol 作为部分状态键。
+**F-07** (P1) — 启动首个完整分钟可能少算成交量
+- **位置**: `Dispatcher.java:281-291,437-458,579-590`
+- **问题**: `prevVolume == 0` 是合法基线，但 `baselineVolume()` 用 `> 0` 判断是否存在，可能退化为首 Tick 自身累计量。
+- **证据**: 首 Tick 已包含成交时，分钟量按 `lastVolume - firstVolume` 计算，遗漏首 Tick 前累计的成交；开盘首分钟也存在同类不确定性。
+
+**F-09** (P1) — 部分聚合状态没有统一锁契约
+- **位置**: `Dispatcher.java:281-283,385-392,437-455`
+- **问题**: `partialMinuteWindows` 和关闭边界使用普通 `HashSet/HashMap`，部分路径在 `publicationLock` 内访问，部分路径在锁外访问。
+- **证据**: 新合约首 Tick 与启动部分分钟清理并发时，存在数据竞争和容器并发访问风险。
 
 ### 2.3 工程规范类 (Standards)
 
-**F-05** (P1) — 构建依赖版本不一致且 annotation processor 未固定
-- **位置**: `pom.xml`
-- **问题**: clean build 在当前 JDK 上不稳定。
-- **证据**: POI 组件版本分裂、Lombok processor 隐式发现。
+**F-11** (P2) — `latestStoredMinute()` 的元数据语义可能偏小
+- **位置**: `MinuteBarStore.java:67-68,160-170,289-295`
+- **问题**: 批次按 symbol 后 time 排序，但文件名用首尾元素时间表示窗口，尾元素时间不一定是批次最大分钟。
+- **证据**: 正常 Dispatcher 路径不会据此永久漏发，但方法名和返回语义不一致，对人工补写、迁移和运维诊断不安全。
 
 ### 2.4 契约破坏类 (Contract)
 
-**F-06** (P0) — 最终原生报单调用可绕过或竞态越过行情门禁
-- **位置**: `Action.java`、`TdApi.java`、`MdApi.java`
-- **问题**: Action 前置检查后，断线/存储降级可在原生提交前发生。
-- **证据**: 检查与 `ReqOrderInsert` 不在同一线性化边界。
+**F-04** (P1) — 延迟补分钟时实时、崩溃恢复和回测的顺序/批次边界不同
+- **位置**: `Dispatcher.java:385-415,492-494,1074-1090`; `App.java:593-635`
+- **问题**: 实时按 `tradingDay → symbol → minute` 一次分发多个分钟；恢复按 `minute → symbol` 逐分钟分发；回测又对同时间 Bar 随机打乱。
+- **证据**: 依赖 `onBatch` 作为时间截面屏障或依赖跨品种顺序的 Strategy 会得到不同状态和信号。
+
+**F-08** (P1) — 回测不满足实盘的快照隔离与交易日契约
+- **位置**: `App.java:595-635`
+- **问题**: 回测把同一可变 Bar/List 依次传给多个 Strategy，并用事件自然日设置 `App.tradingDay`。
+- **证据**: 一个 Strategy 可污染后续 Strategy；夜盘 Bar 的自然日与交易日不一致时，策略观察到错误交易日。
 
 ### 2.5 需求/设计符合度类 (Spec Compliance)
 
-**F-07** (P0) — 高级别 Bar 崩溃后可能永久缺失
-- **位置**: `Dispatcher.java`
-- **问题**: 初版仅做内存去重，没有持久化投递位点和重放。
-- **证据**: 回调前崩溃后无法判断未确认窗口。
+**F-03** (P0) — TAIL/DAY 对所有品种硬编码统一收盘时间
+- **位置**: `Dispatcher.java:461-469,695-731,1211-1218`
+- **问题**: 所有合约统一在 14:59:03 和 15:00:05 聚合，没有交易所/品种交易时段模型。
+- **证据**: 晚于 15:00 收盘的品种会提前生成并 checkpoint；例如中金所国债期货交易到 15:15，最终 DAY Bar 永久缺少尾段行情。
+
+**F-05** (P1) — 高级别 Bar 没有完整性契约
+- **位置**: `Dispatcher.java:665-687,707-731,755-760`
+- **问题**: 5 分钟、小时、TAIL、DAY 只要窗口内存在一根分钟 Bar 就会生成，没有 expected/actual minute count、缺口状态或 incomplete 标记。
+- **证据**: 无成交与行情断档无法区分；行情恢复后可能把不完整窗口作为正常高级别 Bar 交给 Strategy。
+
+**F-06** (P1) — 低于 1 的合法价格无法进入 Bar 管线
+- **位置**: `Dispatcher.java:329-340`
+- **问题**: `lastPrice < 1` 被无条件判为非法，没有按产品类型或最小变动价位校验。
+- **证据**: 若框架交易低权利金期权，合法 Tick 会被拒绝，相关 Bar 永久缺失。
 
 ---
 
 ## 3. Round 1 Fixes（如有修复）
 
-| ID | 优先级 | 问题 | 修复方式 | 犯错原因 |
-|----|--------|------|----------|----------|
-| F-01 | P1 | 背压与拒绝 | 每 Strategy 有界 `SerialExecutor`、全局 Tick 上限、拒绝前预留容量 | 并发模型考虑不足 |
-| F-02 | P0 | FIFO 屏障错位 | 在每个 mailbox 原位插入持久化 barrier | 设计考虑不足 |
-| F-03 | P0 | WAL 耐久性不足 | 批次 CRC、强制 `ATOMIC_MOVE`、文件和目录 fsync、严格加载 | 持久化语义遗漏 |
-| F-04 | P1 | 累计量/交易日污染 | `(tradingDay,symbol)` 窗口、恢复基线、前后 Tick 回退校验 | 边界遗漏 |
-| F-05 | P1 | clean build 不稳定 | 固定 Java release、Lombok、POI、Surefire 与 processor | 构建治理遗漏 |
-| F-06 | P0 | 开仓竞态 | MD 连接锁 + Dispatcher publication/health 锁 + TdApi 原生调用二次门禁 | 契约边界不足 |
-| F-07 | P0 | 高级别 Bar 缺失 | 每类型/交易日 checkpoint，所有 Strategy 成功后推进，崩溃后至少一次重放 | 恢复设计不足 |
+无；本轮为只读专项审查。
 
 ---
 
-## 4. Round 2–5: Re-review
+## 4. Round 2: Re-review（仅 Round 1 有 P0/P1 修复时执行）
 
-- **Round 2**：修复恢复累计量、连接 epoch、API 释放等待、坏订阅隔离和目录 fsync；仍发现跨日重放与恢复期间 READY 风险。
-- **Round 3**：增加 WAL 交易日扫描、恢复 manifest、逐分钟同步重放、历史日内存释放、日 Bar readiness marker；交易 HTTP 改为默认关闭与安全启用。
-- **Round 4**：修复 Web 请求体/重载路由/时间转换、启动失败清理、退订固定 ID、启动部分分钟识别。
-- **Round 5**：退订超时进入 sticky DEGRADED 并要求新连接 epoch；恢复完成时刻成为部分分钟基准。
-- **最终 reviewer 结论**：correctness-reviewer `PASS P0=0 P1=0`；quality-reviewer `PASS P0=0 P1=0`。
-- **结论: PASS**
+无；尚未实施修复。
 
 ---
 
@@ -111,19 +116,23 @@
 
 | ID | 维度 | 原始优先级 | 最终处置 | 裁决依据 |
 |----|------|-----------|---------|---------|
-| F-01 | performance | P1 | keep/fixed | 有界 mailbox、预留容量、健康水位和测试 |
-| F-02 | contract | P0 | keep/fixed | 持久化 barrier 位于 Strategy FIFO 原位 |
-| F-03 | robustness | P0 | keep/fixed | CRC、原子 rename、fsync、损坏测试 |
-| F-04 | robustness | P1 | keep/fixed | 交易日键、恢复基线、回退拒绝测试 |
-| F-05 | standards | P1 | keep/fixed | `mvn clean test` 可重复通过 |
-| F-06 | contract | P0 | keep/fixed | 最终提交锁和 fail-closed 状态机 |
-| F-07 | spec-compl | P0 | keep/fixed | 跨日发现、位点、同步重放和幂等契约 |
+| F-01 | robustness | P0 | keep | 失败后仍可接收 Tick，后续单调 checkpoint 会越过失败分钟 |
+| F-02 | robustness | P0 | keep | readiness 不固化 cutoff，恢复重算可能改变同键内容 |
+| F-03 | spec-compl | P0 | keep | 代码全局硬编码 15:00，官方存在 15:15 收盘品种 |
+| F-04 | contract | P1 | keep | 三条路径的排序与 `onBatch` 边界由代码直接可见 |
+| F-05 | spec-compl | P1 | keep | 聚合只检查非空，没有完整性元数据 |
+| F-06 | spec-compl | P1 | keep | 产品模型支持 OPTION，价格校验却使用全局常数 1 |
+| F-07 | robustness | P1 | keep | 合法 0 基线与“未知”共用哨兵值 |
+| F-08 | contract | P1 | keep | 回测共享可变对象且使用自然日 |
+| F-09 | robustness | P1 | keep | 普通集合存在不一致同步路径 |
+| F-10 | perf | P1 | keep as P2 | 风险成立，但需基准数据确定是否影响目标订阅规模 |
+| F-11 | standards | P2 | keep | 元数据会偏小，但正常恢复边界阻止已恢复分钟再次写入 |
 
 ---
 
-## 6. 总体结论: PASS
+## 6. 总体结论: NEEDS_CHANGES
 
-所有代码级 P0/P1 已修复；最终 clean test 与定向复核通过。
+分钟 Bar 主链路已有较好的原子持久化、FIFO 与恢复骨架，但仍有 3 个 P0 和 6 个 P1；不应以当前实现直接通过真实资金实盘准入。
 
 ---
 
@@ -131,15 +140,23 @@
 
 ### P0（必须修复）
 
-无。
+1. Strategy 失败批次可被后续 checkpoint 越过，永久漏发。
+2. TAIL readiness/cutoff 不完整，崩溃恢复可能漏发或同键不同内容。
+3. TAIL/DAY 使用全局固定收盘时间，晚收盘品种日 Bar 不完整。
 
 ### P1（应该修复）
 
-无。
+1. 统一实时、恢复、回测的分钟排序和 `onBatch` 边界。
+2. 为高级别 Bar 定义完整性/缺口契约。
+3. 按产品元数据校验价格，不使用全局 `lastPrice >= 1`。
+4. 修复首分钟累计量基线的 0/未知歧义。
+5. 回测使用防御性快照和 `Bar.tradingDay`。
+6. 统一部分分钟及关闭边界的锁保护。
 
 ### P2（建议改进）
 
-无必须随本 Task 修改的代码项；构建期仅保留第三方 Lombok/Fastjson 在 JDK 25 上的 `Unsafe` 移除预警。
+1. 优化 Tick 热点路径并补充目标订阅规模下的压力测试。
+2. 让 `latestStoredMinute()` 返回批次真实最大分钟。
 
 ---
 
@@ -147,18 +164,18 @@
 
 | ID | 内容 | 优先级 | 建议处理时机 |
 |----|------|--------|-------------|
-| FU-01 | 独立行情源 golden-bar 对账 | 上线门禁 | SimNow/影子运行前 |
-| FU-02 | 24–72 小时长稳、断网和磁盘故障演练 | 上线门禁 | 真实资金前 |
+| FU-01 | 独立行情源 golden-bar 对账，覆盖多交易所、多品种和夜盘 | 上线门禁 | 修复 P0/P1 后 |
+| FU-02 | 24–72 小时长稳、断网、磁盘故障和慢 Strategy 演练 | 上线门禁 | SimNow 前 |
 | FU-03 | 至少 5 个完整交易日 SimNow/影子运行 | 上线门禁 | 真实资金前 |
-| FU-04 | 后续升级 Fastjson/Lombok，消除 JDK 25 `Unsafe` 预警 | P2 | 依赖升级窗口 |
+| FU-04 | 增加多 symbol 延迟、回调失败 checkpoint、15:15 收盘、TAIL 崩溃点测试 | P1 | 与代码修复同步 |
 
 ---
 
 ## 9. Review Summary
 
-- **Review 轮次**: 5 轮（多批 candidate findings → 全部 P0/P1 修复 → 最终双 reviewer PASS）
-- **P0 修复**: 10+ 项
-- **P1 修复**: 15+ 项
-- **P2 keep**: 1 项依赖预警
+- **Review 轮次**: 1 轮（11 项 candidate finding，尚未修复）
+- **P0 修复**: 0 项
+- **P1 修复**: 0 项
+- **P2 keep**: 2 项
 - **Follow-up**: 4 项
-- **最终结论**: PASS
+- **最终结论**: NEEDS_CHANGES

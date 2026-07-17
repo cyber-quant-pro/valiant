@@ -16,6 +16,12 @@ public interface WebApi {
     void registerRoutes(RouteRegistry routes);
 
     /**
+     * Server 停止接收请求前释放长连接等 API 资源。
+     */
+    default void onServerStopping() {
+    }
+
+    /**
      * HTTP 路由注册器。
      */
     @FunctionalInterface

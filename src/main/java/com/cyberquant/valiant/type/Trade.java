@@ -2,6 +2,7 @@ package com.cyberquant.valiant.type;
 
 
 import com.alibaba.fastjson2.JSONObject;
+import com.cyberquant.valiant.logging.LogEvents;
 import com.cyberquant.valiant.utils.TimeUtils;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -57,8 +58,7 @@ public class Trade {
             time = TimeUtils.parseDateTime(data.getString("tradeDate") + " " + data.getString("tradeTime"));
             isLocal = false;
         } catch (Exception e){
-            log.error("trade error", e);
-            log.error("trade parse error,data:{},error:{}",data,e.getMessage());
+            log.error("event={} model=Trade", LogEvents.MODEL_PARSE_FAILED, e);
         }
 
     }

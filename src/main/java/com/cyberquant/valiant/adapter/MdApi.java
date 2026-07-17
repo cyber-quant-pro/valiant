@@ -3,6 +3,7 @@ package com.cyberquant.valiant.adapter;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.gallant.*;
 import com.cyberquant.valiant.App;
+import com.cyberquant.valiant.logging.LoggingContext;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.tool.Dispatcher;
 import com.cyberquant.valiant.tool.RenkoDispatcher;
@@ -133,6 +134,7 @@ public class MdApi implements LifeCycle {
 
         //素质三连：自动登录
         justDo(userLogin());
+        LoggingContext.updateTradingDay(api.GetTradingDay());
         transition(ConnectionState.AUTHENTICATED, "market data login succeeded");
         log.info("user login success");
 
@@ -486,9 +488,10 @@ public class MdApi implements LifeCycle {
     }
 
     private ExecutorService initRecoveryExecutor() {
-        ThreadFactory threadFactory = new ThreadFactoryBuilder().setNameFormat("md-recovery-%d").setDaemon(true)
+        ThreadFactory delegate = new ThreadFactoryBuilder().setNameFormat("md-recovery-%d").setDaemon(true)
             .setUncaughtExceptionHandler((thread, throwable) -> log.error("market data recovery failed", throwable))
             .build();
+        ThreadFactory threadFactory = runnable -> delegate.newThread(LoggingContext.wrap(runnable));
         return new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(RECOVERY_QUEUE_CAPACITY), threadFactory, new ThreadPoolExecutor.AbortPolicy());
     }
@@ -596,9 +599,10 @@ public class MdApi implements LifeCycle {
     }
 
     private CompletableFuture<Void> watchRecoveryTermination(ExecutorService executor) {
-        ThreadFactory threadFactory = new ThreadFactoryBuilder().setNameFormat("md-termination-%d").setDaemon(true)
+        ThreadFactory delegate = new ThreadFactoryBuilder().setNameFormat("md-termination-%d").setDaemon(true)
             .setUncaughtExceptionHandler((thread, throwable) -> log.error("md termination watcher failed", throwable))
             .build();
+        ThreadFactory threadFactory = runnable -> delegate.newThread(LoggingContext.wrap(runnable));
         ThreadPoolExecutor watcher = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(1), threadFactory, new ThreadPoolExecutor.AbortPolicy());
         CompletableFuture<Void> completion = CompletableFuture.runAsync(() -> {
@@ -698,6 +702,7 @@ public class MdApi implements LifeCycle {
 
         @Override
         public void OnFrontConnected() {
+            LoggingContext.activateBase();
             synchronized (MdApi.this) {
                 if (connectionState == ConnectionState.STOPPED || recoveryExecutor == null) {
                     return;
@@ -727,6 +732,7 @@ public class MdApi implements LifeCycle {
 
         @Override
         public void OnFrontDisconnected(int reason) {
+            LoggingContext.activateBase();
             synchronized (MdApi.this) {
                 if (connectionState == ConnectionState.STOPPED) {
                     return;
@@ -751,6 +757,7 @@ public class MdApi implements LifeCycle {
 
         @Override
         public void OnRspUserLogin(CThostFtdcRspUserLoginField pRspUserLogin, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
+            LoggingContext.activateBase();
             boolean handled = handleResponseIfPending(pRspUserLogin, pRspInfo, nRequestID, bIsLast);
             synchronized (MdApi.this) {
                 boolean loginState = connectionState == ConnectionState.CONNECTED
@@ -763,6 +770,7 @@ public class MdApi implements LifeCycle {
 
         @Override
         public void OnRspSubMarketData(CThostFtdcSpecificInstrumentField pSpecificInstrument, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
+            LoggingContext.activateBase();
             synchronized (MdApi.this) {
                 PendingSubscription pending = activeSubscription;
                 if (pending == null || pending.epoch() != connectionEpoch.get()) {
@@ -781,7 +789,8 @@ public class MdApi implements LifeCycle {
                     RuntimeException failure = new RuntimeException("market data subscription rejected, symbol="
                         + symbol + ", errorId=" + pRspInfo.getErrorID() + ", errorMsg=" + pRspInfo.getErrorMsg());
                     pending.completion().completeExceptionally(failure);
-                    log.error(failure.getMessage());
+                    log.error("market data subscription rejected, symbol={}, errorId={}", symbol,
+                        pRspInfo.getErrorID(), failure);
                     return;
                 }
                 if (bIsLast) {
@@ -795,11 +804,13 @@ public class MdApi implements LifeCycle {
 
         @Override
         public void OnRspUserLogout(CThostFtdcUserLogoutField pUserLogout, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
+            LoggingContext.activateBase();
             handleResponse(pUserLogout, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
         public void OnRspUnSubMarketData(CThostFtdcSpecificInstrumentField pSpecificInstrument, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
+            LoggingContext.activateBase();
             synchronized (MdApi.this) {
                 PendingUnsubscription pending = activeUnsubscription;
                 if (pending == null || pending.epoch() != connectionEpoch.get()) {
@@ -821,7 +832,7 @@ public class MdApi implements LifeCycle {
 
         @Override
         public void OnRtnDepthMarketData(CThostFtdcDepthMarketDataField pDepthMarketData) {
-
+            LoggingContext.activateBase();
             try {
                 if (pDepthMarketData != null) {
                     Tick tick = Tick.from(JSONObject.from(pDepthMarketData));
@@ -869,7 +880,7 @@ public class MdApi implements LifeCycle {
 //                        renkoDispatcher.dispatch(tick);
                     }
                 } else {
-                    log.error("NULL obj");
+                    log.error("market data callback received null payload");
                 }
             } catch (Throwable throwable) {
                 log.error("invalid market data callback", throwable);
@@ -878,6 +889,7 @@ public class MdApi implements LifeCycle {
 
         @Override
         public void OnRspError(CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
+            LoggingContext.activateBase();
             if (pRspInfo == null) {
                 log.error("market data API returned null error response, requestId={}", nRequestID);
                 return;

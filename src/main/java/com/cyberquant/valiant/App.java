@@ -1,9 +1,11 @@
 package com.cyberquant.valiant;
 
-import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.adapter.MdApi;
 import com.cyberquant.valiant.adapter.TdApi;
+import com.cyberquant.valiant.logging.AuditLog;
+import com.cyberquant.valiant.logging.LogEvents;
+import com.cyberquant.valiant.logging.LoggingContext;
 import com.cyberquant.valiant.management.ApplicationDescriptor;
 import com.cyberquant.valiant.management.ConfigSchemaProvider;
 import com.cyberquant.valiant.management.ConfigSnapshot;
@@ -32,14 +34,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.fusesource.jansi.Ansi;
 
 import java.net.URL;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.util.*;
 import java.util.function.IntSupplier;
-import java.util.stream.Collectors;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
 
@@ -107,12 +106,14 @@ public class App implements LifeCycle{
         this.configBootstrapError = configBootstrapError;
         this.autoScheduler = new AutoScheduler(this);
         String instanceId = name;
+        LoggingContext.initialize(name, instanceId);
         String applicationVersion = setting("valiant.application.version", "VALIANT_APPLICATION_VERSION");
         String valiantVersion = Optional.ofNullable(App.class.getPackage().getImplementationVersion())
             .orElse("unknown");
         this.applicationDescriptor = new ApplicationDescriptor(name, instanceId, applicationVersion,
             valiantVersion, 1, "1", List.of("metadata", "health", "config.read", "config.validate",
-            "config.write", "config.revisions", "config.rollback"));
+            "config.write", "config.revisions", "config.rollback", "logs.files", "logs.tail", "logs.download",
+            "logs.stream"));
         StrategyStatus initialStatus = configBootstrapError == null ? StrategyStatus.READY : StrategyStatus.ERROR;
         String initialReason = configBootstrapError == null ? "healthy" : configBootstrapError;
         this.runtimeHealthService = new RuntimeHealthService(applicationDescriptor, loadedConfigVersion,
@@ -281,10 +282,14 @@ public class App implements LifeCycle{
         if (stopped) {
             throw new IllegalStateException("app has been stopped");
         }
+        String configPath = configStore == null ? "in-memory" : configStore.configPath().toString();
+        log.info("event={} appName={} configPath={}", LogEvents.APP_STARTING, name, configPath);
+        AuditLog.info(LogEvents.APP_STARTING, "appName={}", name);
         initManagementWebApi();
         if (configBootstrapError != null) {
             log.error("app {} config bootstrap failed; management API remains available: {}", name,
                 configBootstrapError);
+            AuditLog.info(LogEvents.APP_FAILED, "appName={} reason=config-bootstrap", name);
             return;
         }
         autoScheduler.schedule();
@@ -295,6 +300,7 @@ public class App implements LifeCycle{
             return;
         }
         stopped = true;
+        AuditLog.info(LogEvents.APP_STOPPING, "appName={}", name);
         autoScheduler.shutdown();
         destroy();
         WebApiServer currentManagementServer = managementWebApiServer;
@@ -304,6 +310,7 @@ public class App implements LifeCycle{
         }
         runtimeHealthService.transition(StrategyStatus.STOPPED, LifecycleStatus.STOPPED,
             MarketDataStatus.DISCONNECTED, "stopped");
+        AuditLog.info(LogEvents.APP_STOPPED, "appName={}", name);
     }
 
     public synchronized void init() {
@@ -317,8 +324,6 @@ public class App implements LifeCycle{
         lifecycleStarted = true;
         runtimeHealthService.transition(StrategyStatus.NOT_READY, LifecycleStatus.INITIALIZING,
             MarketDataStatus.UNKNOWN, "initializing");
-        printBanner();
-
         defaultExceptionHandler();
 
         String pattern = Optional.ofNullable(config.getString("pattern")).orElse("real");
@@ -362,19 +367,8 @@ public class App implements LifeCycle{
         this.init = true;
         runtimeHealthService.transition(StrategyStatus.READY, LifecycleStatus.ACTIVE, marketDataStatus(), "healthy");
 
-        log.info("app {} init success", name);
-    }
-
-    private void printBanner() {
-        String banner =
-                        "██╗░░░██╗░█████╗░██╗░░░░░██╗░█████╗░███╗░░██╗████████╗\n" +
-                        "██║░░░██║██╔══██╗██║░░░░░██║██╔══██╗████╗░██║╚══██╔══╝\n" +
-                        "╚██╗░██╔╝███████║██║░░░░░██║███████║██╔██╗██║░░░██║░░░\n" +
-                        "░╚████╔╝░██╔══██║██║░░░░░██║██╔══██║██║╚████║░░░██║░░░\n" +
-                        "░░╚██╔╝░░██║░░██║███████╗██║██║░░██║██║░╚███║░░░██║░░░\n" +
-                        "░░░╚═╝░░░╚═╝░░╚═╝╚══════╝╚═╝╚═╝░░╚═╝╚═╝░░╚══╝░░░╚═╝░░░  作者:清汤无盐\n" +
-                        "                  小而强的期货交易框架                    \n" ;
-        System.out.println(Ansi.ansi().fg(Ansi.Color.GREEN).a(banner).reset());
+        log.info("event={} appName={} lifecycle=ACTIVE", LogEvents.APP_READY, name);
+        AuditLog.info(LogEvents.APP_READY, "appName={}", name);
     }
 
     private void defaultExceptionHandler() {
@@ -511,7 +505,7 @@ public class App implements LifeCycle{
         ManagementWebApi api = new ManagementWebApi(applicationDescriptor, configStore,
             configSchemaProvider, runtimeHealthService, token, this::refreshHealthFromMarketData);
         WebApiServerConfig serverConfig = managementServerConfigOverride == null
-            ? WebApiServerConfig.fixed(port, 2, 100, "management-web-api") : managementServerConfigOverride;
+            ? WebApiServerConfig.fixed(port, 4, 100, "management-web-api") : managementServerConfigOverride;
         WebApiServer server = new WebApiServer(api, serverConfig);
         server.init();
         managementWebApiServer = server;
@@ -595,57 +589,33 @@ public class App implements LifeCycle{
     }
 
     private void replay(Map<String/*localSymbol*/,List<Bar>> barMap) {
-        //整合成按天的
-        Map<LocalDateTime,List<Bar>> barMapByTime = barMap.values().stream()
-                .flatMap(List::stream)
-                .collect(Collectors.groupingBy(Bar::getTime));
+        Map<ReplayBatchKey, List<Bar>> replayBatches = new TreeMap<>();
+        barMap.values().stream().flatMap(List::stream).forEach(bar -> {
+            ReplayBatchKey key = new ReplayBatchKey(bar.getTradingDay(), bar.getTime());
+            replayBatches.computeIfAbsent(key, ignored -> new ArrayList<>()).add(Bar.copyOf(bar));
+        });
 
-        //按天从古至今进行回测
-        List<LocalDateTime> times = Lists.newArrayList(barMapByTime.keySet())
-                .stream()
-                .sorted()
-                .toList();
-
-        for (LocalDateTime time : times) {
-            //设置当前的tradingDay
-            this.tradingDay = time.with(LocalTime.MIN);
-            //设置当前的时间
-            TestUtils.updateTime(time);
-            List<Bar> bars = barMapByTime.get(time);
-            //打乱顺序，模拟线上真实环境
-            Collections.shuffle(bars);
-
-            //单个执行
-            for (Bar bar : bars) {
-                for (Strategy strategy : strategyList) {
-                    try {
-                        strategy.onBar(bar);
-                    } catch (Throwable t) {
-                        String errMsg = "strategy onBar error,bar:%s,cause:%s".formatted(JSON.toJSONString(bar), t.getMessage());
-                        log.error(errMsg, t);
-                    }
-
-                }
-            }
-            //批量执行
-            for(Strategy strategy : strategyList) {
-                try {
-                    strategy.onBatch(bars);
-                } catch (Throwable t) {
-                    String errMsg = "strategy onBar error,bar:%s,cause:%s".formatted(JSON.toJSONString(bars), t.getMessage());
-                    log.error(errMsg, t);
-                }
-            }
+        for (Map.Entry<ReplayBatchKey, List<Bar>> entry : replayBatches.entrySet()) {
+            ReplayBatchKey key = entry.getKey();
+            this.tradingDay = TimeUtils.parseDate(key.tradingDay());
+            LoggingContext.updateTradingDay(key.tradingDay());
+            TestUtils.updateTime(key.time());
+            List<Bar> bars = entry.getValue().stream().sorted(Comparator.comparing(Bar::getSymbol))
+                .map(Bar::copyOf).toList();
+            dispatchReplayBatch(bars);
         }
 
         //最后一天,强制以最后一天的收盘价平仓
         List<Position> positions = App.instance().action().queryPosition(null);
-        List<Bar> bars = barMapByTime.get(times.getLast());
+        Map<String, Bar> lastBars = new HashMap<>();
+        barMap.values().stream().flatMap(List::stream).forEach(bar -> lastBars.merge(bar.getSymbol(),
+            Bar.copyOf(bar), (left, right) -> left.getTime().isAfter(right.getTime()) ? left : right));
         for (Position p : positions) {
-            Bar lastBar = bars.stream().filter(b->b.getSymbol().equals(p.getSymbol())).findFirst().orElse(null);
+            Bar lastBar = lastBars.get(p.getSymbol());
 
             if(lastBar == null) {
-                log.error("{} lastBar is null, cannot close position {}", p.getSymbol(), p);
+                log.error("event={} symbol={} reason=missing-last-bar", LogEvents.BACKTEST_POSITION_CLOSE_FAILED,
+                    p.getSymbol());
                 return;
             }
 
@@ -654,6 +624,41 @@ public class App implements LifeCycle{
         }
 
 
+    }
+
+    void dispatchReplayBatch(List<Bar> bars) {
+        List<Bar> orderedBars = bars.stream().sorted(Comparator.comparing(Bar::getSymbol))
+            .map(Bar::copyOf).toList();
+        for (Strategy strategy : strategyList) {
+            for (Bar bar : orderedBars) {
+                try {
+                    strategy.onBar(Bar.copyOf(bar));
+                } catch (Throwable throwable) {
+                    log.error("event={} callback=onBar strategy={} symbol={} time={}",
+                        LogEvents.STRATEGY_CALLBACK_FAILED, strategy.getClass().getName(), bar.getSymbol(),
+                        bar.getTime(), throwable);
+                    throw new IllegalStateException("backtest strategy onBar callback failed", throwable);
+                }
+            }
+            try {
+                List<Bar> strategyBatch = Collections.unmodifiableList(
+                    orderedBars.stream().map(Bar::copyOf).toList());
+                strategy.onBatch(strategyBatch);
+            } catch (Throwable throwable) {
+                log.error("event={} callback=onBatch strategy={} barCount={}", LogEvents.STRATEGY_CALLBACK_FAILED,
+                    strategy.getClass().getName(), orderedBars.size(), throwable);
+                throw new IllegalStateException("backtest strategy onBatch callback failed", throwable);
+            }
+        }
+    }
+
+    private record ReplayBatchKey(String tradingDay, LocalDateTime time) implements Comparable<ReplayBatchKey> {
+
+        @Override
+        public int compareTo(ReplayBatchKey other) {
+            int tradingDayOrder = tradingDay.compareTo(other.tradingDay);
+            return tradingDayOrder != 0 ? tradingDayOrder : time.compareTo(other.time);
+        }
     }
 
     @Override
@@ -797,7 +802,7 @@ public class App implements LifeCycle{
             return;
         }
         destroyCoordinationScheduled = true;
-        Thread coordinator = new Thread(() -> {
+        Thread coordinator = new Thread(LoggingContext.wrap(() -> {
             try {
                 destroy();
             } finally {
@@ -805,7 +810,7 @@ public class App implements LifeCycle{
                     destroyCoordinationScheduled = false;
                 }
             }
-        }, "app-destroy-coordinator");
+        }), "app-destroy-coordinator");
         coordinator.setDaemon(false);
         coordinator.setUncaughtExceptionHandler((thread, throwable) ->
                 log.error("app destroy coordinator failed", throwable));

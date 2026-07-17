@@ -1,6 +1,7 @@
 package com.cyberquant.valiant.tool;
 
 import com.cyberquant.valiant.App;
+import com.cyberquant.valiant.logging.LoggingContext;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.DayOfWeek;
@@ -165,7 +166,8 @@ public class AutoScheduler {
 
     private static ScheduledExecutorService createScheduler() {
         ThreadFactory threadFactory = runnable -> {
-            Thread thread = new Thread(runnable, "auto-scheduler-" + THREAD_COUNTER.incrementAndGet());
+            Thread thread = new Thread(LoggingContext.wrap(runnable),
+                "auto-scheduler-" + THREAD_COUNTER.incrementAndGet());
             thread.setUncaughtExceptionHandler((currentThread, throwable) ->
                     log.error("Uncaught exception in {}", currentThread.getName(), throwable));
             return thread;

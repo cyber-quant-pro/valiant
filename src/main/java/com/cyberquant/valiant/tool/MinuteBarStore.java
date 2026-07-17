@@ -152,7 +152,7 @@ public final class MinuteBarStore {
     }
 
     /**
-     * 从批次文件名读取交易日最后一个已提交分钟，避免为判断恢复水位加载整日数据。
+     * 从批次内容读取交易日最后一个已提交分钟，避免批次文件名与实际时间范围不一致导致恢复跳过。
      *
      * @param tradingDay 交易日
      * @return 最后分钟，不存在时为空
@@ -164,14 +164,11 @@ public final class MinuteBarStore {
             return Optional.empty();
         }
         try (Stream<Path> paths = Files.list(batchRoot)) {
-            return paths.filter(Files::isRegularFile).map(path -> path.getFileName().toString())
-                .filter(name -> name.endsWith(BATCH_FILE_SUFFIX) && name.length() >= 25)
-                .map(name -> name.substring(13, 25)).map(value -> LocalDateTime.parse(value, WINDOW_FORMATTER))
-                .max(LocalDateTime::compareTo);
+            return paths.filter(Files::isRegularFile)
+                .filter(path -> path.getFileName().toString().endsWith(BATCH_FILE_SUFFIX)).flatMap(path ->
+                    readBatch(path).stream()).map(Bar::getTime).max(LocalDateTime::compareTo);
         } catch (IOException e) {
             throw new UncheckedIOException("failed to inspect latest minute bar: " + batchRoot, e);
-        } catch (RuntimeException e) {
-            throw new IllegalStateException("invalid minute bar batch filename in " + batchRoot, e);
         }
     }
 
@@ -288,9 +285,10 @@ public final class MinuteBarStore {
 
     private Path batchPath(List<Bar> bars, long checksum) {
         Bar first = bars.getFirst();
-        Bar last = bars.getLast();
+        LocalDateTime firstMinute = bars.stream().map(Bar::getTime).min(LocalDateTime::compareTo).orElseThrow();
+        LocalDateTime lastMinute = bars.stream().map(Bar::getTime).max(LocalDateTime::compareTo).orElseThrow();
         String tradingDay = validatePathPart(first.getTradingDay(), "tradingDay");
-        String filename = WINDOW_FORMATTER.format(first.getTime()) + "-" + WINDOW_FORMATTER.format(last.getTime())
+        String filename = WINDOW_FORMATTER.format(firstMinute) + "-" + WINDOW_FORMATTER.format(lastMinute)
             + "-" + Long.toUnsignedString(checksum, 16) + BATCH_FILE_SUFFIX;
         return root.resolve(tradingDay).resolve(BATCH_DIRECTORY).resolve(filename);
     }

@@ -4,6 +4,7 @@ package com.cyberquant.valiant.type;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.Constants;
+import com.cyberquant.valiant.logging.LogEvents;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -85,6 +86,7 @@ public class Contract {
             LocalDateTime startDeliveryDate = parseDateEvenNull(data.getString("startDelivDate"));
             LocalDateTime openDate = parseDateEvenNull(data.getString("openDate"));
             LocalDateTime createDate = parseDateEvenNull(data.getString("createDate"));
+            LocalDateTime expireDate = parseDateEvenNull(data.getString("expireDate"));
 
             boolean isTrading = data.getBoolean("isTrading");
 
@@ -98,7 +100,7 @@ public class Contract {
                 optionUnderlying = data.getString("underlyingInstrID");
                 optionType = Constants.OPTION_TYPE_MAP.get(data.getString("optionsType"));
                 optionStrike = Optional.ofNullable(data.getDouble("strikePrice")).orElse(0.0);
-                optionExpiry = parseDateEvenNull(data.getString("expireDate"));
+                optionExpiry = expireDate;
             }
 
             // 创建合约对象
@@ -115,13 +117,13 @@ public class Contract {
             this.openDate = openDate;
             this.isTrading = isTrading;
             this.createDate = createDate;
+            this.expireDate = expireDate;
             this.optionStrike = optionStrike;
             this.optionUnderlying = optionUnderlying;
             this.optionType = optionType;
             this.optionExpiry = optionExpiry;
         }catch (Exception e){
-            log.error("contract error", e);
-            log.error("contract parse error,data:{},error:{}",data,e.getMessage());
+            log.error("event={} model=Contract", LogEvents.MODEL_PARSE_FAILED, e);
         }
 
     }

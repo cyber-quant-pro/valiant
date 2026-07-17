@@ -1,9 +1,10 @@
 package com.cyberquant.valiant.tool;
 
-import com.alibaba.fastjson2.JSON;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.Strategy;
+import com.cyberquant.valiant.logging.LogEvents;
+import com.cyberquant.valiant.logging.LoggingContext;
 import com.cyberquant.valiant.type.Bar;
 import com.cyberquant.valiant.type.BarType;
 import com.cyberquant.valiant.type.Tick;
@@ -167,9 +168,10 @@ public class RenkoDispatcher implements LifeCycle {
     }
 
     private ExecutorService initDispatchExecutor() {
-        ThreadFactory threadFactory = new ThreadFactoryBuilder()
+        ThreadFactory delegate = new ThreadFactoryBuilder()
                 .setNameFormat("renko-dispatch-pool-%d")
                 .setUncaughtExceptionHandler((t, e) -> log.error("dispatch exception", e)).build();
+        ThreadFactory threadFactory = runnable -> delegate.newThread(LoggingContext.wrap(runnable));
 
         int corePoolSize = Runtime.getRuntime().availableProcessors();
         int maximumPoolSize = corePoolSize * 2 + 1;
@@ -177,9 +179,10 @@ public class RenkoDispatcher implements LifeCycle {
     }
 
     private ExecutorService initIoExecutor() {
-        ThreadFactory threadFactory = new ThreadFactoryBuilder()
+        ThreadFactory delegate = new ThreadFactoryBuilder()
                 .setNameFormat("renko-io-pool-%d")
                 .setUncaughtExceptionHandler((t, e) -> log.error("io exception", e)).build();
+        ThreadFactory threadFactory = runnable -> delegate.newThread(LoggingContext.wrap(runnable));
 
         int corePoolSize = Runtime.getRuntime().availableProcessors();
         int maximumPoolSize = corePoolSize * 2 + 1;
@@ -269,7 +272,7 @@ public class RenkoDispatcher implements LifeCycle {
                 || Math.abs(bar.getLow() - avg) > dev
                 || Math.abs(bar.getClose() - avg) > dev;
         if (outlier) {
-            log.error("outlier price bar:{},ticks:{}", JSON.toJSONString(bar), JSON.toJSONString(ticks));
+            log.error("event={} symbol={} tickCount={}", LogEvents.MARKET_DATA_OUTLIER, bar.getSymbol(), ticks.size());
         }
         return bar;
     }

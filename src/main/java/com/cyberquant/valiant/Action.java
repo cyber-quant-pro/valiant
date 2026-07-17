@@ -296,7 +296,7 @@ public class Action {
         for (Order order : needCancelOrders) {
             this.tdApi.orderCancel(order.getOrderId(), order.getExchange().name(), order.getSymbol());
         }
-        log.info("cancelAll:tradingDay={},needCancelOrders={}", App.instance().tradingDay(), needCancelOrders);
+        log.info("cancelAll:tradingDay={},orderCount={}", App.instance().tradingDay(), needCancelOrders.size());
     }
 
     /**

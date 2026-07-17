@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.Action;
 import com.cyberquant.valiant.App;
+import com.cyberquant.valiant.logging.LogEvents;
 import com.cyberquant.valiant.type.OrderType;
 import com.cyberquant.valiant.web.WebApiSupport.CachedResponse;
 import com.cyberquant.valiant.web.WebApiSupport.IdempotencyCache;
@@ -50,6 +51,12 @@ public final class TradingWebApi implements WebApi {
     }
 
     private void handleAction(HttpExchange exchange) throws IOException {
+        try (WebApiSupport.RequestLog ignored = WebApiSupport.beginRequest(log, exchange, app.name(), app.name())) {
+            handleActionRequest(exchange);
+        }
+    }
+
+    private void handleActionRequest(HttpExchange exchange) throws IOException {
         if (!"POST".equals(exchange.getRequestMethod())) {
             WebApiSupport.sendTradingError(exchange, 405, "Method not allowed");
             return;
@@ -71,7 +78,6 @@ public final class TradingWebApi implements WebApi {
                 return;
             }
             Object result = invoke(request, methodName);
-            log.info("trading HTTP action completed: method={}", methodName);
             WebApiSupport.sendJson(exchange, 200, result);
         } catch (PayloadTooLargeException e) {
             WebApiSupport.sendTradingError(exchange, 413, e.getMessage());
@@ -85,7 +91,7 @@ public final class TradingWebApi implements WebApi {
             WebApiSupport.sendTradingError(exchange, 400, e.getMessage());
         } catch (Exception e) {
             Throwable cause = e instanceof InvocationTargetException invocation ? invocation.getTargetException() : e;
-            log.error("trading HTTP action failed", cause);
+            log.error("event={} type={}", LogEvents.HTTP_REQUEST_FAILED, cause.getClass().getSimpleName(), cause);
             WebApiSupport.sendTradingError(exchange, 500, "Server error");
         }
     }
@@ -115,7 +121,6 @@ public final class TradingWebApi implements WebApi {
         }
         permit.complete(response);
         WebApiSupport.sendCached(exchange, response);
-        log.info("trading HTTP action completed: method={}", methodName);
     }
 
     private Object invoke(ActionRequest request, String methodName) throws ReflectiveOperationException {

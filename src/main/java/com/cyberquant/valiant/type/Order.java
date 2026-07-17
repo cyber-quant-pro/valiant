@@ -2,6 +2,7 @@ package com.cyberquant.valiant.type;
 
 
 import com.alibaba.fastjson2.JSONObject;
+import com.cyberquant.valiant.logging.LogEvents;
 import com.cyberquant.valiant.utils.TimeUtils;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -80,8 +81,7 @@ public class Order {
                 updateTime = TimeUtils.parseDateTime(insertDate + " " + data.getString("updateTime"));
             }
         }catch (Exception e){
-            log.error("order error", e);
-            log.error("order parse error,data:{},error:{}",data,e.getMessage());
+            log.error("event={} model=Order", LogEvents.MODEL_PARSE_FAILED, e);
         }
 
 

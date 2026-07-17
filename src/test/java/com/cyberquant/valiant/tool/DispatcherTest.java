@@ -145,8 +145,7 @@ public class DispatcherTest {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
-    public void concurrentDispatchKeepsRecordAndCallbackOrderConsistent() throws Exception {
+    public void serializedCtpDispatchKeepsRecordAndCallbackOrderConsistent() throws Exception {
         int tickCount = 100;
         List<Double> callbackPrices = Collections.synchronizedList(new ArrayList<>());
         CountDownLatch callbacksCompleted = new CountDownLatch(tickCount);
@@ -158,29 +157,19 @@ public class DispatcherTest {
             }
         };
         Dispatcher dispatcher = dispatcherWithExecutor(List.of(strategy));
-        ExecutorService callers = Executors.newFixedThreadPool(8);
-        CountDownLatch start = new CountDownLatch(1);
-        CountDownLatch submissionsCompleted = new CountDownLatch(tickCount);
+        LocalDateTime start = LocalDateTime.now();
 
         try {
             for (int i = 0; i < tickCount; i++) {
                 double price = 100 + i;
-                callers.submit(() -> {
-                    await(start);
-                    dispatcher.dispatch(tick("FG509", LocalDateTime.now(), price, 10));
-                    submissionsCompleted.countDown();
-                });
+                dispatcher.dispatch(tick("FG509", start.plusNanos(i), price, 10));
             }
-            start.countDown();
-            assertTrue(submissionsCompleted.await(3, TimeUnit.SECONDS));
             assertTrue(callbacksCompleted.await(3, TimeUnit.SECONDS));
 
             List<Double> recordedPrices = recordedTicks(dispatcher, "FG509").stream().map(Tick::getLastPrice)
                     .toList();
             assertEquals(recordedPrices, callbackPrices);
         } finally {
-            start.countDown();
-            callers.shutdownNow();
             dispatcher.destroy();
         }
     }

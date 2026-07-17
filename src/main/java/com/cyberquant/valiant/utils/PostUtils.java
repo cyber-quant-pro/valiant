@@ -7,8 +7,14 @@ import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.type.Direction;
 import com.cyberquant.valiant.type.Offset;
 import lombok.extern.slf4j.Slf4j;
-import okhttp3.*;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 import org.apache.commons.lang3.StringUtils;
+
+import java.util.concurrent.TimeUnit;
 
 /**
  * 消息推送工具类，目前仅支持飞书推送
@@ -16,7 +22,10 @@ import org.apache.commons.lang3.StringUtils;
 @Slf4j
 public class PostUtils {
 
-    private static final OkHttpClient client = new OkHttpClient();
+    private static final long WEBHOOK_TIMEOUT_SECONDS = 5;
+
+    private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
+        .callTimeout(WEBHOOK_TIMEOUT_SECONDS, TimeUnit.SECONDS).build();
 
     private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
 
@@ -90,7 +99,7 @@ public class PostUtils {
         try {
             RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
             Request request = new Request.Builder().url(webhook).post(body).build();
-            try (Response response = client.newCall(request).execute()) {
+            try (Response response = CLIENT.newCall(request).execute()) {
                 if (!response.isSuccessful()) {
                     log.warn("feishu post failed, responseCode={}", response.code());
                 }
