@@ -415,7 +415,6 @@ public class App implements LifeCycle{
             log.error("ctp init error", e);
             markRuntimeError(e);
             destroy();
-            throw new RuntimeException(e);
         }
     }
 
@@ -428,7 +427,6 @@ public class App implements LifeCycle{
             log.error("strategy init error", e);
             markRuntimeError(e);
             destroy();
-            throw new RuntimeException(e);
         }
 
     }
@@ -472,7 +470,6 @@ public class App implements LifeCycle{
             log.error("TradingWebApi init error", e);
             markRuntimeError(e);
             destroy();
-            throw new RuntimeException(e);
         }
 
     }

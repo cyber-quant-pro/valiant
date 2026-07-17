@@ -32,7 +32,8 @@ public class PostUtils {
     public static void orderFail(String localSymbol, Offset offset, Direction direction,int volume, String reason){
         JSONObject post = postTpl();
         String offsetDesc = Offset.OPEN.equals(offset)?"开":Offset.CLOSE.equals(offset)?"平": offset.name();
-        title(post,offsetDesc+"仓失败");
+        String appName = App.instance().name();
+        title(post,appName+offsetDesc+"仓失败");
         addText(post, localSymbol + " " + direction + " " + volume + "手失败,原因为:" + reason);
         feishuPost(post.toString());
     }

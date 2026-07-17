@@ -305,7 +305,9 @@ public class FileUtils {
             obj.put(fields[i], contents[i]);
         }
         Bar bar = new Bar();
-        bar.setTradingDay(obj.get("tradingDay"));
+
+        String rawTime = obj.get("time");
+        bar.setTradingDay(Optional.ofNullable(obj.get("tradingDay")).orElse(rawTime.split(" ")[0]));
         bar.setTime(TimeUtils.parseDateTimeEvenNull(obj.get("time")));
         bar.setOpen(Optional.ofNullable(obj.get("open")).map(Double::parseDouble).orElse(0D));
         bar.setHigh(Optional.ofNullable(obj.get("high")).map(Double::parseDouble).orElse(0D));
