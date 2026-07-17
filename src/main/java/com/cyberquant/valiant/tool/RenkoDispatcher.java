@@ -30,7 +30,7 @@ import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
 public class RenkoDispatcher implements LifeCycle {
 
 
-    private boolean init = false;
+    private volatile boolean init = false;
 
     //每波动0.5%,生成一个bar
     private final double range = 0.005;
@@ -188,17 +188,33 @@ public class RenkoDispatcher implements LifeCycle {
 
     @Override
     public void destroy() {
+        init = false;
         if(dispatchExecutor != null) {
-            dispatchExecutor.shutdown();
+            shutdownExecutor(dispatchExecutor, "renko dispatch executor");
+            dispatchExecutor = null;
         }
         if(ioExecutor != null) {
-            ioExecutor.shutdown();
+            shutdownExecutor(ioExecutor, "renko io executor");
+            ioExecutor = null;
         }
 
         tickMap.clear();
         lockMap.clear();
 
         log.info("Dispatcher destroy success");
+    }
+
+    private static void shutdownExecutor(ExecutorService executor, String name) {
+        executor.shutdownNow();
+        try {
+            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                log.warn("{} did not terminate within timeout", name);
+            }
+        } catch (InterruptedException e) {
+            executor.shutdownNow();
+            Thread.currentThread().interrupt();
+            log.warn("interrupted while shutting down {}", name, e);
+        }
     }
 
     private Bar buildBar(List<Tick> ticks) {

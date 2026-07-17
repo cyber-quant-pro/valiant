@@ -7,719 +7,1672 @@ import com.cyberquant.valiant.Strategy;
 import com.cyberquant.valiant.type.Bar;
 import com.cyberquant.valiant.type.BarType;
 import com.cyberquant.valiant.type.Tick;
-import com.cyberquant.valiant.utils.FileUtils;
-import com.cyberquant.valiant.utils.ThreadUtils;
 import com.cyberquant.valiant.utils.TimeUtils;
-import com.google.common.collect.Lists;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.collections4.CollectionUtils;
-import org.apache.commons.collections4.MapUtils;
 
 import java.io.File;
-import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
-import java.util.*;
-import java.util.concurrent.*;
-
-import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.NavigableMap;
+import java.util.Objects;
+import java.util.Queue;
+import java.util.Set;
+import java.util.TimerTask;
+import java.util.TreeMap;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
 
 /**
- * 功能：分发tick/合成Bar并分发
+ * 分发行情、按事件时间合成 Bar，并通过每 Strategy 独立 FIFO 交付事件。
  */
 @Slf4j
 public class Dispatcher implements LifeCycle {
 
-    private boolean init = false;
+    private static final int MAX_PENDING_EVENTS_PER_STRATEGY = 10_000;
+
+    private static final int MAX_PENDING_TICKS = 100_000;
+
+    private static final int MAX_PENDING_EVENTS_BEFORE_DEGRADED = 1_000;
+
+    private static final long MAX_STRATEGY_CALLBACK_LAG_MILLIS = 5_000;
+
+    private static final long DEFAULT_MAX_TICK_AGE_SECONDS = 60;
+
+    private static final long EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS = 30;
+
+    private static final long MINUTE_MILLIS = TimeUnit.MINUTES.toMillis(1);
+
+    private static final long FIVE_MINUTE_MILLIS = TimeUnit.MINUTES.toMillis(5);
+
+    private static final long HOUR_MILLIS = TimeUnit.HOURS.toMillis(1);
+
+    private static final long DAY_MILLIS = TimeUnit.DAYS.toMillis(1);
 
     private final List<Strategy> strategyList;
 
-    private final Map<String/*symbol*/, List<Tick>> tickMap = new ConcurrentHashMap<>();
+    private final Map<MinuteSeriesKey, NavigableMap<LocalDateTime, List<Tick>>> tickWindows = new HashMap<>();
 
-    //每次接收到行情时写入
-    private final Map<String/*symbol*/, Tick> lastTickMap = new ConcurrentHashMap<>();
+    private final Map<MinuteSeriesKey, Tick> lastAcceptedTicks = new HashMap<>();
 
-    //服务初始化时写入
-    private final Map<String/*symbol*/,Bar> lastMBarMap = new ConcurrentHashMap<>();
+    private final Map<String, Bar> lastMBarMap = new HashMap<>();
 
-    private final Map<String, Object> lockMap = new ConcurrentHashMap<>();
+    private final Map<String, List<Bar>> minuteBarsBySymbol = new HashMap<>();
 
-    private Timer timer;
+    private final Map<MinuteSeriesKey, Object> symbolLocks = new HashMap<>();
 
-    private ExecutorService ioExecutor;
+    private final Map<Strategy, SerialExecutor> strategyMailboxes = new HashMap<>();
+
+    private final Map<String, LocalDateTime> lastTickTimes = new HashMap<>();
+
+    private final Map<BarType, LocalDateTime> aggregateCursors = new EnumMap<>(BarType.class);
+
+    private final Set<String> emittedAggregateKeys = new java.util.HashSet<>();
+
+    private final Set<String> restoredTradingDays = new java.util.HashSet<>();
+
+    private final Set<String> recoveredDeliveryTradingDays = new java.util.HashSet<>();
+
+    private final Set<MinuteWindowKey> partialMinuteWindows = new java.util.HashSet<>();
+
+    private final Object publicationLock = new Object();
+
+    private final Object aggregationLock = new Object();
+
+    private final Object healthCommitLock = new Object();
+
+    private final Clock clock;
+
+    private final MinuteBarStore minuteBarStore;
+
+    private final long maxTickAgeSeconds;
+
+    private final AtomicLong rejectedTickCount = new AtomicLong();
+
+    private final AtomicLong duplicateTickCount = new AtomicLong();
+
+    private final AtomicLong lateTickCount = new AtomicLong();
+
+    private final AtomicLong strategyErrorCount = new AtomicLong();
+
+    private final AtomicLong persistedMinuteBarCount = new AtomicLong();
+
+    private final AtomicLong pendingTickCount = new AtomicLong();
+
+    private final AtomicLong lastPersistenceDurationMillis = new AtomicLong();
+
+    private final AtomicLong lastSchedulerDelayMillis = new AtomicLong();
+
+    private final CompletableFuture<Void> terminationFuture = new CompletableFuture<>();
+
+    private volatile boolean init;
+
+    private volatile boolean pipelineHealthy = true;
+
+    private volatile boolean minuteBarStorageHealthy = true;
+
+    private volatile boolean deliveryRecoveryInProgress;
+
+    private volatile String healthReason = "initializing";
+
+    private final Map<String, LocalDateTime> closedBeforeByTradingDay = new HashMap<>();
+
+    private final Map<String, LocalDateTime> closingBeforeByTradingDay = new HashMap<>();
+
+    private volatile LocalDateTime lastMinuteCycleEnd;
+
+    private volatile String activeTradingDay;
+
+    private volatile LocalDateTime startedAt;
+
+    private ScheduledExecutorService barScheduler;
 
     private ExecutorService dispatchExecutor;
 
-    private final String mBarPath = System.getProperty("user.home") + File.separator + ".valiant" + File.separator + App.instance().name() + File.separator + "data" + File.separator + "mBar";
+    private boolean terminationWatcherStarted;
 
-
+    /**
+     * 使用默认实盘数据目录创建 Dispatcher。
+     *
+     * @param strategyList Strategy 列表
+     */
     public Dispatcher(List<Strategy> strategyList) {
-        this.strategyList = strategyList;
+        this(strategyList, defaultStoreRoot(), Clock.systemDefaultZone(), configuredMaxTickAgeSeconds());
     }
 
+    Dispatcher(List<Strategy> strategyList, java.nio.file.Path storeRoot, Clock clock) {
+        this(strategyList, storeRoot, clock, DEFAULT_MAX_TICK_AGE_SECONDS);
+    }
+
+    Dispatcher(List<Strategy> strategyList, java.nio.file.Path storeRoot, Clock clock, long maxTickAgeSeconds) {
+        this.strategyList = List.copyOf(strategyList);
+        this.clock = clock;
+        this.minuteBarStore = new MinuteBarStore(storeRoot.resolve("journal"));
+        this.maxTickAgeSeconds = maxTickAgeSeconds;
+    }
+
+    /**
+     * 同步接收 Tick，主要供兼容调用与测试使用。
+     *
+     * @param tick Tick
+     */
     public void onTick(Tick tick) {
+        acceptTick(tick, false);
+    }
 
-        LocalTime now = LocalTime.now();
-        LocalTime tickTime = tick.getTime().toLocalTime();
-        /*
-         * 数据更新时间戳是非交易时间，而且毫秒时间戳也不正常。
-         * 一般在开盘前提前登陆都会收到这样的垃圾数据，
-         * 是因为CTP初始化时会先导入一条行情数据。
-         * 有时日盘连上会重新再收到一次夜盘的行情数据，是因为CTP日盘初始化时会将夜盘的数据重新跑一遍，所以还会再推一遍夜盘行情数据。
-         * 这些都是垃圾数据，需要清洗掉
-         */
-        if(Math.abs(tickTime.toSecondOfDay() - now.toSecondOfDay()) > 60) {
-            //无效数据，忽略之
-            return;
+    /**
+     * 接收实盘 Tick。方法保持原签名；拒绝原因通过健康快照暴露。
+     *
+     * @param tick Tick
+     */
+    public void dispatch(Tick tick) {
+        dispatchIfAccepted(tick);
+    }
+
+    /**
+     * 接收 Tick 并返回是否成功进入聚合与回调管线。
+     *
+     * @param tick Tick
+     * @return true 表示已接受
+     */
+    public boolean dispatchIfAccepted(Tick tick) {
+        return acceptTick(tick, true);
+    }
+
+    private boolean acceptTick(Tick source, boolean requireInitialized) {
+        if (requireInitialized && !init) {
+            return false;
         }
-
-        /*
-         * 开盘集合竞价阶段，也会传过来tick，但是这些tick实际上没有成交量，
-         * 也需要将其过滤掉
-         */
-        if (tick.getVolume() <= 0) {
-            //无效数据，忽略之
-            return;
+        if (deliveryRecoveryInProgress) {
+            return false;
         }
-
-        /*
-         * 经过线上观察发现，没有成交的时候，也会发一些tick过来，此时他的lastPrice会非常小，但是数值
-         * 也没有办法确定，但是肯定小于1，这样的数据也是垃圾数据，需要过滤掉
-         */
-        if (tick.getLastPrice() < 1) {
-            //无效数据，忽略之
-            return;
+        Tick tick = Tick.copyOf(source);
+        if (!isValidTick(tick)) {
+            rejectedTickCount.incrementAndGet();
+            return false;
         }
+        if (!minuteBarStorageHealthy) {
+            rejectedTickCount.incrementAndGet();
+            return false;
+        }
+        if (pendingTickCount.get() >= MAX_PENDING_TICKS) {
+            rejectedTickCount.incrementAndGet();
+            markPipelineUnhealthy("pending tick capacity exceeded");
+            return false;
+        }
+        prepareTradingDay(tick.getTradingDay());
 
-
-        Object lock = lockMap.computeIfAbsent(tick.getSymbol(), s -> new Object());
-        synchronized (lock) {
-            Tick lastTick = lastTickMap.get(tick.getSymbol());
-            //bug fix:相差一秒内就算，以兼容服务器重启的情况。在低成交的情况下，也是可以兼容的。
-            if (lastTick != null && Duration.between(tick.getTime(), lastTick.getTime()).toSeconds() < 1) {
-                tick.setPrevVolume(lastTick.getVolume());
-                tick.setPrevOpenInterest(lastTick.getOpenInterest());
+        synchronized (publicationLock) {
+            if (requireInitialized && !init) {
+                return false;
             }
-            lastTickMap.put(tick.getSymbol(), tick);
+            LocalDateTime minute = minuteOf(tick.getTime());
+            LocalDateTime rejectionBoundary = max(closedBeforeByTradingDay.get(tick.getTradingDay()),
+                closingBeforeByTradingDay.get(tick.getTradingDay()));
+            rejectionBoundary = max(rejectionBoundary, lastMinuteCycleEnd);
+            if (rejectionBoundary != null && minute.isBefore(rejectionBoundary)) {
+                lateTickCount.incrementAndGet();
+                markPipelineUnhealthy("late tick for closed minute: " + tick.getSymbol() + "@" + tick.getTime());
+                return false;
+            }
 
-            strategyList.forEach(strategy -> strategy.onTick(tick));
-
-            if (tickMap.containsKey(tick.getSymbol())) {
-                tickMap.get(tick.getSymbol()).add(tick);
-            } else {
-                List<Tick> ticks = Lists.newLinkedList();
-                ticks.add(tick);
-                tickMap.put(tick.getSymbol(), ticks);
+            List<SerialExecutor> reservedMailboxes = reserveStrategyMailboxes();
+            try {
+                MinuteSeriesKey seriesKey = new MinuteSeriesKey(tick.getTradingDay(), tick.getSymbol());
+                if (!recordTick(tick, minute, seriesKey)) {
+                    releaseReservations(reservedMailboxes);
+                    return false;
+                }
+                publishReservedTick(reservedMailboxes, tick);
+                return true;
+            } catch (RuntimeException e) {
+                releaseReservations(reservedMailboxes);
+                throw e;
             }
         }
     }
 
-    public void dispatch(Tick tick) {
+    private boolean recordTick(Tick tick, LocalDateTime minute, MinuteSeriesKey seriesKey) {
+        Object lock = symbolLock(seriesKey);
+        synchronized (lock) {
+            NavigableMap<LocalDateTime, List<Tick>> symbolWindows = tickWindows.computeIfAbsent(seriesKey,
+                ignored -> new TreeMap<>());
+            List<Tick> ticks = symbolWindows.getOrDefault(minute, List.of());
+            if (ticks.stream().anyMatch(existing -> isSameMarketEvent(existing, tick))) {
+                duplicateTickCount.incrementAndGet();
+                return false;
+            }
+            if (hasCumulativeVolumeRegression(symbolWindows, tick, seriesKey)) {
+                rejectedTickCount.incrementAndGet();
+                markPipelineUnhealthy("cumulative volume regression: " + tick.getSymbol() + "@" + tick.getTime());
+                return false;
+            }
+            ticks = symbolWindows.computeIfAbsent(minute, ignored -> new ArrayList<>());
+
+            Tick previous = lastAcceptedTicks.get(seriesKey);
+            if (ticks.isEmpty() && previous == null && isStartupPartialMinute(minute)) {
+                partialMinuteWindows.add(new MinuteWindowKey(seriesKey, minute));
+            }
+            if (previous != null && previous.getTime().isBefore(tick.getTime())
+                && Objects.equals(previous.getTradingDay(), tick.getTradingDay())) {
+                tick.setPrevVolume(previous.getVolume());
+                tick.setPrevOpenInterest(previous.getOpenInterest());
+                lastAcceptedTicks.put(seriesKey, Tick.copyOf(tick));
+            } else if (previous == null || previous.getTime().isBefore(tick.getTime())) {
+                lastAcceptedTicks.put(seriesKey, Tick.copyOf(tick));
+            }
+            ticks.add(Tick.copyOf(tick));
+            pendingTickCount.incrementAndGet();
+            lastTickTimes.put(tick.getSymbol(), tick.getTime());
+            return true;
+        }
+    }
+
+    private boolean hasCumulativeVolumeRegression(NavigableMap<LocalDateTime, List<Tick>> windows, Tick tick,
+        MinuteSeriesKey seriesKey) {
+        Tick sameTimestamp = windows.values().stream().flatMap(List::stream)
+            .filter(existing -> existing.getTime().equals(tick.getTime())).reduce((left, right) -> right).orElse(null);
+        if (sameTimestamp != null && tick.getVolume() < sameTimestamp.getVolume()) {
+            return true;
+        }
+        Tick earlier = windows.values().stream().flatMap(List::stream)
+            .filter(existing -> existing.getTime().isBefore(tick.getTime()))
+            .max(Comparator.comparing(Tick::getTime)).orElse(null);
+        Tick later = windows.values().stream().flatMap(List::stream)
+            .filter(existing -> existing.getTime().isAfter(tick.getTime()))
+            .min(Comparator.comparing(Tick::getTime)).orElse(null);
+        if (earlier == null) {
+            Tick latest = lastAcceptedTicks.get(seriesKey);
+            if (latest != null && latest.getTime().isBefore(tick.getTime())) {
+                earlier = latest;
+            }
+        }
+        if (earlier == null) {
+            Bar previousBar = lastMBarMap.get(seriesKey.symbol());
+            if (previousBar != null && seriesKey.tradingDay().equals(previousBar.getTradingDay())) {
+                return tick.getVolume() < previousBar.getCumulativeVolume();
+            }
+        }
+        return earlier != null && tick.getVolume() < earlier.getVolume()
+            || later != null && tick.getVolume() > later.getVolume();
+    }
+
+    private boolean isValidTick(Tick tick) {
+        if (tick == null || tick.getTime() == null || tick.getExchange() == null || tick.getSymbol() == null
+            || tick.getTradingDay() == null) {
+            return false;
+        }
+        if (!tick.getTradingDay().matches("\\d{8}") || tick.getVolume() < 0 || tick.getOpenInterest() < 0
+            || !Double.isFinite(tick.getLastPrice()) || tick.getLastPrice() < 1D
+            || tick.getLastPrice() >= 1.0E100) {
+            return false;
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        return Duration.between(tick.getTime(), now).abs().getSeconds() <= maxTickAgeSeconds;
+    }
+
+    private boolean isStartupPartialMinute(LocalDateTime minute) {
+        LocalDateTime initializationTime = startedAt;
+        if (initializationTime == null) {
+            return true;
+        }
+        LocalDateTime receivingMinute = minuteOf(initializationTime);
+        return minute.isBefore(receivingMinute)
+            || minute.equals(receivingMinute) && initializationTime.isAfter(minute.plusSeconds(2));
+    }
+
+    private static boolean isSameMarketEvent(Tick left, Tick right) {
+        return Objects.equals(left.getTime(), right.getTime()) && left.getVolume() == right.getVolume()
+            && left.getOpenInterest() == right.getOpenInterest()
+            && Double.compare(left.getLastPrice(), right.getLastPrice()) == 0
+            && Double.compare(left.getTurnover(), right.getTurnover()) == 0;
+    }
+
+    /**
+     * 创建分钟 Bar 定时任务。
+     *
+     * @return TimerTask
+     */
+    public TimerTask mBarTask() {
+        return timerTask("minute bar", () -> runMinuteBarCycle(minuteOf(LocalDateTime.now(clock))));
+    }
+
+    void runMinuteBarCycle(LocalDateTime endExclusive) {
         if (!init) {
             return;
         }
-        dispatchExecutor.submit(() -> {
-            onTick(tick);
-        });
+        LocalDateTime alignedEnd = minuteOf(endExclusive);
+        synchronized (aggregationLock) {
+            synchronized (publicationLock) {
+                LocalDateTime previousCycleEnd = lastMinuteCycleEnd;
+                if (previousCycleEnd != null) {
+                    long delayMillis = Duration.between(previousCycleEnd.plusMinutes(1), alignedEnd).toMillis();
+                    lastSchedulerDelayMillis.set(Math.max(0L, delayMillis));
+                }
+                lastMinuteCycleEnd = max(lastMinuteCycleEnd, alignedEnd);
+                tickWindows.keySet().stream().map(MinuteSeriesKey::tradingDay).distinct().forEach(tradingDay ->
+                    closingBeforeByTradingDay.merge(tradingDay, alignedEnd, Dispatcher::max));
+            }
+            List<MinuteCandidate> candidates = snapshotClosedWindows(alignedEnd);
+            List<MinuteCandidate> partialCandidates = candidates.stream()
+                .filter(candidate -> partialMinuteWindows.contains(
+                    new MinuteWindowKey(candidate.seriesKey(), candidate.minute())))
+                .toList();
+            if (!partialCandidates.isEmpty()) {
+                discardPartialWindows(partialCandidates, alignedEnd);
+                candidates = candidates.stream().filter(candidate -> !partialCandidates.contains(candidate)).toList();
+            }
+            if (candidates.isEmpty()) {
+                synchronized (publicationLock) {
+                    closingBeforeByTradingDay.forEach((tradingDay, boundary) ->
+                        closedBeforeByTradingDay.merge(tradingDay, boundary, Dispatcher::max));
+                }
+                markDayAggregateReady(alignedEnd);
+                return;
+            }
+
+            List<Bar> bars;
+            try {
+                bars = buildMinuteBars(candidates);
+            } catch (RuntimeException e) {
+                markPipelineUnhealthy("minute bar invariant failed: " + e.getMessage());
+                log.error("failed to build minute bars ending at {}", alignedEnd, e);
+                return;
+            }
+
+            CompletableFuture<List<Bar>> persistedBatch = new CompletableFuture<>();
+            synchronized (publicationLock) {
+                enqueueDeferredBatch(persistedBatch, bars);
+            }
+            long persistenceStartedNanos = System.nanoTime();
+            try {
+                minuteBarStore.persistAll(bars);
+                lastPersistenceDurationMillis.set(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()
+                    - persistenceStartedNanos));
+                updateStorageHealth(true, "healthy");
+            } catch (RuntimeException e) {
+                updateStorageHealth(false, "minute bar persistence failed: " + e.getMessage());
+                persistedBatch.completeExceptionally(e);
+                log.error("failed to persist minute bars ending at {}", alignedEnd, e);
+                return;
+            }
+
+            synchronized (publicationLock) {
+                commitMinuteBars(candidates, bars, alignedEnd);
+                persistedBatch.complete(bars.stream().map(Bar::copyOf).toList());
+            }
+            markDayAggregateReady(alignedEnd);
+        }
     }
 
-    public TimerTask mBarTask() {
-        return new TimerTask() {
-            @Override
-            public void run() {
-
-                if (!init) {
-                    return;
+    private void discardPartialWindows(List<MinuteCandidate> candidates, LocalDateTime endExclusive) {
+        for (MinuteCandidate candidate : candidates) {
+            MinuteSeriesKey seriesKey = candidate.seriesKey();
+            Object lock = symbolLock(seriesKey);
+            synchronized (lock) {
+                NavigableMap<LocalDateTime, List<Tick>> windows = tickWindows.get(seriesKey);
+                if (windows != null) {
+                    List<Tick> removed = windows.remove(candidate.minute());
+                    if (removed != null) {
+                        pendingTickCount.addAndGet(-removed.size());
+                    }
+                    if (windows.isEmpty()) {
+                        tickWindows.remove(seriesKey);
+                    }
                 }
+                partialMinuteWindows.remove(new MinuteWindowKey(seriesKey, candidate.minute()));
+            }
+            closedBeforeByTradingDay.merge(seriesKey.tradingDay(), endExclusive, Dispatcher::max);
+            closingBeforeByTradingDay.merge(seriesKey.tradingDay(), endExclusive, Dispatcher::max);
+            log.info("discard startup partial minute, tradingDay={}, symbol={}, minute={}",
+                seriesKey.tradingDay(), seriesKey.symbol(), candidate.minute());
+        }
+    }
 
-                try {
-                    //由于延迟3秒，故而当前一定是下一分钟的了。
-                    LocalDateTime endTime = LocalDateTime.now().withSecond(0).withNano(0);
+    private void markDayAggregateReady(LocalDateTime alignedEnd) {
+        String tradingDay = currentTradingDay();
+        if (tradingDay == null || alignedEnd.toLocalTime().isBefore(LocalTime.of(15, 0))) {
+            return;
+        }
+        LocalDate closeDate = LocalDate.parse(tradingDay, java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+        if (closeDate.equals(alignedEnd.toLocalDate())) {
+            minuteBarStore.saveCheckpoint(readinessCheckpointKey(BarType.DAY, tradingDay), alignedEnd);
+        }
+    }
 
-                    List<Bar> batch = Lists.newArrayList();
-
-                    //1.构建bar
-                    for (String symbol : tickMap.keySet()) {
-                        List<Tick> ticks = tickMap.get(symbol);
-                        if (CollectionUtils.isEmpty(ticks)) {
-                            continue;
-                        }
-                        Object lock = lockMap.computeIfAbsent(symbol, s -> new Object());
-                        synchronized (lock) {
-
-                            //分离出前一分钟的
-                            List<Tick> preMinuteTicks = Lists.newLinkedList();
-                            List<Tick> rest = Lists.newLinkedList();
-                            for (Tick tick : ticks) {
-                                if (tick.getTime().isBefore(endTime)) {
-                                    preMinuteTicks.add(tick);
-                                } else {
-                                    rest.add(tick);
-                                }
-                            }
-
-                            //构造分钟bar
-                            Bar mBar = buildBar(preMinuteTicks);
-
-                            if (mBar == null) {
-                                continue;
-                            }
-
-                            batch.add(mBar);
-
-                            lastMBarMap.put(symbol, mBar);
-                            tickMap.put(symbol, rest);
-                        }
-                    }
-
-                    if(CollectionUtils.isEmpty(batch)) {
-                        return;
-                    }
-
-                    //2.分发bar
-                    for (Strategy strategy : strategyList) {
-
-                        for (Bar mBar : batch) {
-                            dispatchExecutor.submit(() -> {
-                                try {
-                                    strategy.onBar(mBar);
-                                } catch (Throwable t) {
-                                    String errMsg = "strategy onBar error,mBar:%s,cause:%s".formatted(JSON.toJSONString(mBar), t.getMessage());
-                                    log.error(errMsg, t);
-                                }
-                            });
-                        }
-
-                        dispatchExecutor.submit(() -> {
-                            try {
-                                strategy.onBatch(batch);
-                            } catch (Throwable t) {
-                                String errMsg = "strategy onBatch error,barType:%s,cause:%s".formatted(batch.getFirst().getType(), t.getMessage());
-                                log.error(errMsg, t);
-                            }
-                        });
-                    }
-
-                    //3.将mBar写回至文件
-                    for (Bar mBar : batch) {
-                        String symbol = mBar.getSymbol();
-                        String exchangeCode = mBar.getExchange().name();
-                        ioExecutor.submit(() -> {
-                            Path path = Paths.get(mBarPath,mBar.getTradingDay(), localSymbol(symbol, exchangeCode) + ".csv");
-                            FileUtils.append(path.toString(), mBar);
-                        });
-                    }
-
-
-
-                } catch (Throwable t) {
-                    log.error("mBarTask error", t);
+    private List<MinuteCandidate> snapshotClosedWindows(LocalDateTime endExclusive) {
+        List<MinuteCandidate> candidates = new ArrayList<>();
+        List<MinuteSeriesKey> seriesKeys;
+        synchronized (publicationLock) {
+            seriesKeys = new ArrayList<>(tickWindows.keySet());
+        }
+        seriesKeys.sort(Comparator.comparing(MinuteSeriesKey::tradingDay).thenComparing(MinuteSeriesKey::symbol));
+        for (MinuteSeriesKey seriesKey : seriesKeys) {
+            Object lock = symbolLock(seriesKey);
+            synchronized (lock) {
+                NavigableMap<LocalDateTime, List<Tick>> windows = tickWindows.get(seriesKey);
+                if (windows == null) {
+                    continue;
+                }
+                for (Map.Entry<LocalDateTime, List<Tick>> entry : windows.headMap(endExclusive, false).entrySet()) {
+                    List<Tick> ticks = entry.getValue().stream().map(Tick::copyOf).toList();
+                    candidates.add(new MinuteCandidate(seriesKey, entry.getKey(), ticks));
                 }
             }
-        };
+        }
+        candidates.sort(Comparator.comparing((MinuteCandidate item) -> item.seriesKey().tradingDay())
+            .thenComparing(item -> item.seriesKey().symbol()).thenComparing(MinuteCandidate::minute));
+        return candidates;
     }
 
-    public TimerTask m_5BarTask()  {
-        return new TimerTask() {
+    private List<Bar> buildMinuteBars(List<MinuteCandidate> candidates) {
+        List<Bar> bars = new ArrayList<>(candidates.size());
+        Map<String, Bar> previousBars = new HashMap<>(lastMBarMap);
+        for (MinuteCandidate candidate : candidates) {
+            String symbol = candidate.seriesKey().symbol();
+            Bar previous = previousBars.get(symbol);
+            Bar bar = buildBar(candidate.ticks(), candidate.minute(), previous);
+            bars.add(bar);
+            previousBars.put(symbol, bar);
+        }
+        return bars;
+    }
 
-            @Override
-            public void run() {
-
-                if (!init) {
-                    return;
+    private void commitMinuteBars(List<MinuteCandidate> candidates, List<Bar> bars, LocalDateTime endExclusive) {
+        for (int i = 0; i < candidates.size(); i++) {
+            MinuteCandidate candidate = candidates.get(i);
+            Bar bar = bars.get(i);
+            MinuteSeriesKey seriesKey = candidate.seriesKey();
+            Object lock = symbolLock(seriesKey);
+            synchronized (lock) {
+                NavigableMap<LocalDateTime, List<Tick>> windows = tickWindows.get(seriesKey);
+                if (windows != null) {
+                    List<Tick> removed = windows.remove(candidate.minute());
+                    if (removed != null) {
+                        pendingTickCount.addAndGet(-removed.size());
+                    }
+                    if (windows.isEmpty()) {
+                        tickWindows.remove(seriesKey);
+                    }
                 }
-
-                try{
-
-                    //1.构造bar
-                    List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
-                    if(CollectionUtils.isEmpty(filePath)) {
-                        return;
-                    }
-
-                    LocalDateTime endTime = LocalDateTime.now();
-                    LocalDateTime startTime = endTime.minusMinutes(5);
-                    String tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
-
-                    //获取当前交易日的分钟bar的所有路径
-                    List<String> tradingDayPath = filePath.stream().filter(f -> f.contains(tradingDay)).toList();
-                    if(CollectionUtils.isEmpty(tradingDayPath)) {
-                        return;
-                    }
-
-                    //加载数据构造hBar
-                    List<Future<Bar>> futures = Lists.newLinkedList();
-                    for (String p : tradingDayPath) {
-                        futures.add(ioExecutor.submit(() -> {
-                            List<Bar> mBars = FileUtils.load(p,BarType.MINUTE);
-                            List<Bar> bars = mBars.stream().filter(b -> b.getTime().isAfter(startTime)&&b.getTime().isBefore(endTime)).toList();
-                            return buildBar(bars, BarType.MINUTE_5);
-                        }));
-                    }
-                    List<Bar> batch = ThreadUtils.waitResult(futures).stream().filter(Objects::nonNull).toList();
-
-                    if(CollectionUtils.isEmpty(batch)) {
-                        return;
-                    }
-
-                    //2.分发bar
-                    for (Strategy strategy : strategyList) {
-
-                        for (Bar m5Bar : batch) {
-                            dispatchExecutor.submit(() -> {
-                                try {
-                                    strategy.onBar(m5Bar);
-                                } catch (Throwable t) {
-                                    String errMsg = "strategy onBar error,m5Bar:%s,cause:%s".formatted(JSON.toJSONString(m5Bar), t.getMessage());
-                                    log.error(errMsg, t);
-                                }
-                            });
-                        }
-
-                        dispatchExecutor.submit(() -> {
-                            try {
-                                strategy.onBatch(batch);
-                            } catch (Throwable t) {
-                                String errMsg = "strategy onBatch error,barType:%s,cause:%s".formatted(batch.getFirst().getType(), t.getMessage());
-                                log.error(errMsg, t);
-                            }
-                        });
-                    }
-
-                } catch (Throwable t) {
-                    log.error("hBarTask error", t);
-                }
-
+                lastMBarMap.put(seriesKey.symbol(), Bar.copyOf(bar));
+                minuteBarsBySymbol.computeIfAbsent(seriesKey.symbol(), ignored -> new ArrayList<>())
+                    .add(Bar.copyOf(bar));
             }
-        };
+            closedBeforeByTradingDay.merge(seriesKey.tradingDay(), endExclusive, Dispatcher::max);
+            closingBeforeByTradingDay.merge(seriesKey.tradingDay(), endExclusive, Dispatcher::max);
+        }
+        persistedMinuteBarCount.addAndGet(bars.size());
+        healthReason = pipelineHealthy ? "healthy" : healthReason;
     }
 
+    Bar buildBar(List<Tick> sourceTicks, LocalDateTime barTime) {
+        Bar previous = sourceTicks == null || sourceTicks.isEmpty() ? null
+            : lastMBarMap.get(sourceTicks.getFirst().getSymbol());
+        return buildBar(sourceTicks, barTime, previous);
+    }
+
+    private Bar buildBar(List<Tick> sourceTicks, LocalDateTime barTime, Bar previousBar) {
+        if (sourceTicks == null || sourceTicks.isEmpty()) {
+            throw new IllegalArgumentException("minute tick window is empty");
+        }
+        List<Tick> ticks = sourceTicks.stream().map(Tick::copyOf).sorted(Comparator.comparing(Tick::getTime)).toList();
+        Tick first = ticks.getFirst();
+        Tick last = ticks.getLast();
+        if (!Objects.equals(first.getTradingDay(), last.getTradingDay())) {
+            throw new IllegalStateException("minute window crosses trading day");
+        }
+
+        int previousVolume = baselineVolume(first, previousBar);
+        int volume = last.getVolume() - previousVolume;
+        if (volume < 0) {
+            throw new IllegalStateException("cumulative volume moved backwards for " + first.getSymbol());
+        }
+        int previousOpenInterest = baselineOpenInterest(first, previousBar);
+
+        Bar bar = new Bar();
+        bar.setTradingDay(first.getTradingDay());
+        bar.setSymbol(first.getSymbol());
+        bar.setExchange(first.getExchange());
+        bar.setTime(minuteOf(barTime));
+        bar.setType(BarType.MINUTE);
+        bar.setOpen(first.getLastPrice());
+        bar.setClose(last.getLastPrice());
+        bar.setHigh(ticks.stream().mapToDouble(Tick::getLastPrice).max().orElseThrow());
+        bar.setLow(ticks.stream().mapToDouble(Tick::getLastPrice).min().orElseThrow());
+        bar.setVolume(volume);
+        bar.setCumulativeVolume(last.getVolume());
+        bar.setOpenInterest(last.getOpenInterest());
+        bar.setNewOpenInterest(last.getOpenInterest() - previousOpenInterest);
+        return bar;
+    }
+
+    private static int baselineVolume(Tick first, Bar previousBar) {
+        if (previousBar != null && Objects.equals(previousBar.getTradingDay(), first.getTradingDay())) {
+            return previousBar.getCumulativeVolume();
+        }
+        return first.getPrevVolume() > 0 ? first.getPrevVolume() : first.getVolume();
+    }
+
+    private static int baselineOpenInterest(Tick first, Bar previousBar) {
+        if (previousBar != null && Objects.equals(previousBar.getTradingDay(), first.getTradingDay())) {
+            return previousBar.getOpenInterest();
+        }
+        return first.getPrevOpenInterest() > 0 ? first.getPrevOpenInterest() : first.getOpenInterest();
+    }
+
+    /**
+     * 创建 5 分钟 Bar 定时任务。
+     *
+     * @return TimerTask
+     */
+    public TimerTask m_5BarTask() {
+        return timerTask("five-minute bar", () -> runFixedAggregateCycles(BarType.MINUTE_5, 5));
+    }
+
+    /**
+     * 创建小时 Bar 定时任务。
+     *
+     * @return TimerTask
+     */
     public TimerTask hBarTask() {
-        return new TimerTask() {
-
-            @Override
-            public void run() {
-
-                if (!init) {
-                    return;
-                }
-
-                try{
-
-                    //1.构造bar
-                    List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
-                    if(CollectionUtils.isEmpty(filePath)) {
-                        return;
-                    }
-
-                    //这里通过-1小时，兼容隔夜的情况
-                    LocalDateTime startTime = LocalDateTime.now().minusHours(1).withMinute(0).withSecond(0).withNano(0);
-                    String tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
-
-                    //获取当前交易日的分钟bar的所有路径
-                    List<String> tradingDayPath = filePath.stream().filter(f -> f.contains(tradingDay)).toList();
-                    if(CollectionUtils.isEmpty(tradingDayPath)) {
-                        return;
-                    }
-
-                    //加载数据构造hBar
-                    List<Future<Bar>> futures = Lists.newLinkedList();
-                    for (String p : tradingDayPath) {
-                        futures.add(ioExecutor.submit(() -> {
-                            List<Bar> mBars = FileUtils.load(p,BarType.MINUTE);
-                            List<Bar> bars = mBars.stream().filter(b -> b.getTime().getHour() == startTime.getHour()).toList();
-                            return buildBar(bars, BarType.HOUR);
-                        }));
-                    }
-                    List<Bar> batch = ThreadUtils.waitResult(futures).stream().filter(Objects::nonNull).toList();
-
-                    if(CollectionUtils.isEmpty(batch)) {
-                        return;
-                    }
-
-                    //2.分发bar
-                    for (Strategy strategy : strategyList) {
-
-                        for (Bar hBar : batch) {
-                            dispatchExecutor.submit(() -> {
-                                try {
-                                    strategy.onBar(hBar);
-                                } catch (Throwable t) {
-                                    String errMsg = "strategy onBar error,hBar:%s,cause:%s".formatted(JSON.toJSONString(hBar), t.getMessage());
-                                    log.error(errMsg, t);
-                                }
-                            });
-                        }
-
-                        dispatchExecutor.submit(() -> {
-                            try {
-                                strategy.onBatch(batch);
-                            } catch (Throwable t) {
-                                String errMsg = "strategy onBatch error,barType:%s,cause:%s".formatted(batch.getFirst().getType(), t.getMessage());
-                                log.error(errMsg, t);
-                            }
-                        });
-                    }
-
-                } catch (Throwable t) {
-                    log.error("hBarTask error", t);
-                }
-
-            }
-        };
+        return timerTask("hour bar", () -> runFixedAggregateCycles(BarType.HOUR, 60));
     }
 
-    public TimerTask dBarTask() {
-        return new TimerTask() {
-
-            @Override
-            public void run() {
-
-                if (!init) {
-                    return;
-                }
-
-                try{
-                    //1.构造bar
-                    List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
-                    if(CollectionUtils.isEmpty(filePath)) {
-                        return;
-                    }
-
-                    String tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
-
-                    //获取当前交易日的分钟bar的所有路径
-                    List<String> tradingDayPath = filePath.stream().filter(f -> f.contains(tradingDay)).toList();
-                    if(CollectionUtils.isEmpty(tradingDayPath)) {
-                        return;
-                    }
-
-                    //加载数据构造dBar
-                    List<Future<Bar>> futures = Lists.newLinkedList();
-                    for (String p : tradingDayPath) {
-                        futures.add(ioExecutor.submit(() -> {
-                            List<Bar> mBars = FileUtils.load(p,BarType.MINUTE);
-                            return buildBar(mBars, BarType.DAY);
-                        }));
-                    }
-                    List<Bar> batch = ThreadUtils.waitResult(futures).stream().filter(Objects::nonNull).toList();
-
-                    if(CollectionUtils.isEmpty(batch)) {
-                        return;
-                    }
-
-
-                    //2.分发bar
-                    for (Strategy strategy : strategyList) {
-
-                        for (Bar dBar : batch) {
-                            dispatchExecutor.submit(() -> {
-                                try {
-                                    strategy.onBar(dBar);
-                                } catch (Throwable t) {
-                                    String errMsg = "strategy onBar error,dBar:%s,cause:%s".formatted(JSON.toJSONString(dBar), t.getMessage());
-                                    log.error(errMsg, t);
-                                }
-                            });
-                        }
-
-                        dispatchExecutor.submit(() -> {
-                            try {
-                                strategy.onBatch(batch);
-                            } catch (Throwable t) {
-                                String errMsg = "strategy onBatch error,barType:%s,cause:%s".formatted(batch.getFirst().getType(), t.getMessage());
-                                log.error(errMsg, t);
-                            }
-                        });
-                    }
-                } catch (Throwable t) {
-                    log.error("dBarTask error", t);
-                }
-
-            }
-        };
-
-    }
-
+    /**
+     * 创建尾盘 Bar 定时任务。
+     *
+     * @return TimerTask
+     */
     public TimerTask tBarTask() {
-        return new TimerTask() {
+        return timerTask("tail bar", () -> runTradingDayAggregate(BarType.TAIL));
+    }
 
-            @Override
-            public void run() {
+    /**
+     * 创建日 Bar 定时任务。
+     *
+     * @return TimerTask
+     */
+    public TimerTask dBarTask() {
+        return timerTask("day bar", () -> runTradingDayAggregate(BarType.DAY));
+    }
 
-                if (!init) {
-                    return;
-                }
+    private void runFixedAggregateCycles(BarType type, int periodMinutes) {
+        synchronized (aggregationLock) {
+            runFixedAggregateCyclesLocked(type, periodMinutes, floorToPeriod(LocalDateTime.now(clock), periodMinutes));
+        }
+    }
 
-                try{
+    private void runFixedAggregateCyclesLocked(BarType type, int periodMinutes, LocalDateTime currentEnd) {
+        if (!canBuildAggregatedBar()) {
+            return;
+        }
+        LocalDateTime cursor = aggregateCursors.get(type);
+        if (cursor == null) {
+            cursor = earliestMinuteStart(periodMinutes);
+        }
+        while (cursor != null && !cursor.plusMinutes(periodMinutes).isAfter(currentEnd)) {
+            LocalDateTime end = cursor.plusMinutes(periodMinutes);
+            emitAggregateWindow(type, cursor, end);
+            cursor = end;
+        }
+        if (cursor != null) {
+            aggregateCursors.put(type, cursor);
+        }
+    }
 
-                    //1.构造bar
-                    List<String> filePath = FileUtils.getAllFilePaths(mBarPath);
-                    if(CollectionUtils.isEmpty(filePath)) {
-                        return;
-                    }
+    private LocalDateTime earliestMinuteStart(int periodMinutes) {
+        return minuteBarsBySymbol.values().stream().flatMap(List::stream).map(Bar::getTime)
+            .min(LocalDateTime::compareTo)
+            .map(time -> floorToPeriod(time, periodMinutes)).orElse(null);
+    }
 
-                    String tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
+    private LocalDateTime earliestMinuteStart(int periodMinutes, String tradingDay) {
+        return minuteBarsBySymbol.values().stream().flatMap(List::stream)
+            .filter(bar -> tradingDay.equals(bar.getTradingDay())).map(Bar::getTime).min(LocalDateTime::compareTo)
+            .map(time -> floorToPeriod(time, periodMinutes)).orElse(null);
+    }
 
-                    //获取当前交易日的分钟bar的所有路径
-                    List<String> tradingDayPath = filePath.stream().filter(f -> f.contains(tradingDay)).toList();
-                    if(CollectionUtils.isEmpty(tradingDayPath)) {
-                        return;
-                    }
-
-                    //加载数据构造tBar
-                    List<Future<Bar>> futures = Lists.newLinkedList();
-                    for (String p : tradingDayPath) {
-                        futures.add(ioExecutor.submit(() -> {
-                            List<Bar> mBars = FileUtils.load(p,BarType.MINUTE);
-                            return buildBar(mBars, BarType.TAIL);
-                        }));
-                    }
-                    List<Bar> batch = ThreadUtils.waitResult(futures).stream().filter(Objects::nonNull).toList();
-
-                    if(CollectionUtils.isEmpty(batch)) {
-                        return;
-                    }
-
-                    for (Strategy strategy : strategyList) {
-
-                        for (Bar tBar : batch) {
-                            dispatchExecutor.submit(() -> {
-                                try {
-                                    strategy.onBar(tBar);
-                                } catch (Throwable t) {
-                                    String errMsg = "strategy onBar error,tBar:%s,cause:%s".formatted(JSON.toJSONString(tBar), t.getMessage());
-                                    log.error(errMsg, t);
-                                }
-                            });
-                        }
-
-                        dispatchExecutor.submit(() -> {
-                            try {
-                                strategy.onBatch(batch);
-                            } catch (Throwable t) {
-                                String errMsg = "strategy onBatch error,barType:%s,cause:%s".formatted(batch.getFirst().getType(), t.getMessage());
-                                log.error(errMsg, t);
-                            }
-                        });
-                    }
-                } catch (Throwable t) {
-                    log.error("tBarTask error", t);
-                }
-
+    private void emitAggregateWindow(BarType type, LocalDateTime start, LocalDateTime end) {
+        List<Bar> batch = new ArrayList<>();
+        List<String> emittedKeys = new ArrayList<>();
+        List<String> symbols = new ArrayList<>(minuteBarsBySymbol.keySet());
+        symbols.sort(String::compareTo);
+        for (String symbol : symbols) {
+            String key = aggregateKey(type, symbol, start);
+            if (emittedAggregateKeys.contains(key)) {
+                continue;
             }
-        };
+            List<Bar> bars = barsInWindow(minuteBarsBySymbol.get(symbol), start, end);
+            if (bars.isEmpty()) {
+                continue;
+            }
+            batch.add(buildAggregateBar(bars, type, start));
+            emittedKeys.add(key);
+        }
+        CompletableFuture<Void> delivery = dispatchBatchTracked(batch);
+        if (deliveryRecoveryInProgress) {
+            delivery.join();
+        }
+        emittedAggregateKeys.addAll(emittedKeys);
+    }
 
+    private void runTradingDayAggregate(BarType type) {
+        synchronized (aggregationLock) {
+            runTradingDayAggregateLocked(type);
+        }
+    }
+
+    private void runTradingDayAggregateLocked(BarType type) {
+        if (!canBuildAggregatedBar()) {
+            return;
+        }
+        String tradingDay = currentTradingDay();
+        if (tradingDay == null || !isTradingDayCloseDate(tradingDay)) {
+            return;
+        }
+        minuteBarStore.saveCheckpoint(readinessCheckpointKey(type, tradingDay), LocalDateTime.now(clock));
+        emitTradingDayAggregate(type, tradingDay);
+    }
+
+    private void emitTradingDayAggregate(BarType type, String tradingDay) {
+        LocalDateTime barTime = LocalDate.parse(tradingDay, java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
+            .atStartOfDay();
+        List<Bar> batch = new ArrayList<>();
+        List<String> emittedKeys = new ArrayList<>();
+        List<String> symbols = new ArrayList<>(minuteBarsBySymbol.keySet());
+        symbols.sort(String::compareTo);
+        for (String symbol : symbols) {
+            String key = aggregateKey(type, symbol, barTime);
+            if (emittedAggregateKeys.contains(key)) {
+                continue;
+            }
+            List<Bar> bars = minuteBarsBySymbol.get(symbol).stream()
+                .filter(bar -> tradingDay.equals(bar.getTradingDay())).toList();
+            if (bars.isEmpty()) {
+                continue;
+            }
+            batch.add(buildAggregateBar(bars, type, barTime));
+            emittedKeys.add(key);
+        }
+        CompletableFuture<Void> delivery = dispatchBatchTracked(batch);
+        if (deliveryRecoveryInProgress) {
+            delivery.join();
+        }
+        emittedAggregateKeys.addAll(emittedKeys);
+    }
+
+    private Bar buildAggregateBar(List<Bar> sourceBars, BarType type, LocalDateTime barTime) {
+        List<Bar> bars = sourceBars.stream().map(Bar::copyOf).sorted(Comparator.comparing(Bar::getTime)).toList();
+        Bar first = bars.getFirst();
+        Bar last = bars.getLast();
+        Bar bar = new Bar();
+        bar.setTradingDay(first.getTradingDay());
+        bar.setSymbol(first.getSymbol());
+        bar.setExchange(first.getExchange());
+        bar.setTime(barTime);
+        bar.setType(type);
+        bar.setOpen(first.getOpen());
+        bar.setClose(last.getClose());
+        bar.setHigh(bars.stream().mapToDouble(Bar::getHigh).max().orElseThrow());
+        bar.setLow(bars.stream().mapToDouble(Bar::getLow).min().orElseThrow());
+        bar.setVolume(bars.stream().mapToInt(Bar::getVolume).sum());
+        bar.setCumulativeVolume(last.getCumulativeVolume());
+        bar.setOpenInterest(last.getOpenInterest());
+        bar.setNewOpenInterest(bars.stream().mapToInt(Bar::getNewOpenInterest).sum());
+        return bar;
+    }
+
+    static List<Bar> barsInWindow(List<Bar> bars, LocalDateTime startTime, LocalDateTime endTime) {
+        if (bars == null || bars.isEmpty()) {
+            return List.of();
+        }
+        return bars.stream().filter(bar -> !bar.getTime().isBefore(startTime) && bar.getTime().isBefore(endTime))
+            .map(Bar::copyOf).toList();
+    }
+
+    void dispatchBatch(List<Bar> sourceBatch) {
+        dispatchBatchTracked(sourceBatch);
+    }
+
+    private CompletableFuture<Void> dispatchBatchTracked(List<Bar> sourceBatch) {
+        if (sourceBatch == null || sourceBatch.isEmpty()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        List<Bar> batch = sourceBatch.stream().map(Bar::copyOf).toList();
+        synchronized (publicationLock) {
+            List<SerialExecutor> reservedMailboxes = reserveStrategyMailboxes();
+            return publishReservedBatch(reservedMailboxes, batch);
+        }
+    }
+
+    private List<SerialExecutor> reserveStrategyMailboxes() {
+        if (strategyList.isEmpty()) {
+            return List.of();
+        }
+        if (dispatchExecutor == null) {
+            throw new IllegalStateException("dispatch executor is not initialized");
+        }
+        List<SerialExecutor> reserved = new ArrayList<>(strategyList.size());
+        try {
+            for (Strategy strategy : strategyList) {
+                SerialExecutor mailbox = strategyMailboxes.computeIfAbsent(strategy,
+                    ignored -> new SerialExecutor(dispatchExecutor, MAX_PENDING_EVENTS_PER_STRATEGY));
+                mailbox.reserveCapacity();
+                reserved.add(mailbox);
+            }
+            return reserved;
+        } catch (RejectedExecutionException e) {
+            releaseReservations(reserved);
+            markPipelineUnhealthy("strategy callback queue is full");
+            throw e;
+        }
+    }
+
+    private void publishReservedTick(List<SerialExecutor> mailboxes, Tick tick) {
+        for (int i = 0; i < strategyList.size(); i++) {
+            Strategy strategy = strategyList.get(i);
+            SerialExecutor mailbox = mailboxes.get(i);
+            mailbox.executeReserved(() -> {
+                try {
+                    strategy.onTick(Tick.copyOf(tick));
+                } catch (Throwable throwable) {
+                    strategyErrorCount.incrementAndGet();
+                    log.error("strategy onTick failed, strategy={}, symbol={}, time={}", strategy.getClass().getName(),
+                        tick.getSymbol(), tick.getTime(), throwable);
+                }
+            });
+        }
+    }
+
+    private CompletableFuture<Void> publishReservedBatch(List<SerialExecutor> mailboxes, List<Bar> batch) {
+        BatchAcknowledgement acknowledgement = new BatchAcknowledgement(batch, strategyList.size());
+        if (strategyList.isEmpty()) {
+            acknowledgement.complete(true);
+            return acknowledgement.completion();
+        }
+        for (int i = 0; i < strategyList.size(); i++) {
+            Strategy strategy = strategyList.get(i);
+            SerialExecutor mailbox = mailboxes.get(i);
+            List<Bar> strategyBatch = Collections.unmodifiableList(batch.stream().map(Bar::copyOf).toList());
+            mailbox.executeReserved(() -> acknowledgement.complete(invokeStrategyBatch(strategy, strategyBatch)));
+        }
+        return acknowledgement.completion();
+    }
+
+    private void enqueueDeferredBatch(CompletableFuture<List<Bar>> persistedBatch, List<Bar> batch) {
+        List<SerialExecutor> mailboxes = reserveStrategyMailboxes();
+        BatchAcknowledgement acknowledgement = new BatchAcknowledgement(batch, strategyList.size());
+        if (strategyList.isEmpty()) {
+            persistedBatch.whenComplete((committed, throwable) -> acknowledgement.complete(throwable == null));
+            return;
+        }
+        for (int i = 0; i < strategyList.size(); i++) {
+            Strategy strategy = strategyList.get(i);
+            SerialExecutor mailbox = mailboxes.get(i);
+            mailbox.executeReserved(() -> {
+                try {
+                    List<Bar> committed = persistedBatch.join();
+                    List<Bar> strategyBatch = Collections.unmodifiableList(
+                        committed.stream().map(Bar::copyOf).toList());
+                    acknowledgement.complete(invokeStrategyBatch(strategy, strategyBatch));
+                } catch (java.util.concurrent.CompletionException e) {
+                    acknowledgement.complete(false);
+                    log.error("skip minute bar callback because persistence failed, strategy={}, barCount={}",
+                        strategy.getClass().getName(), batch.size(), e.getCause());
+                }
+            });
+        }
+    }
+
+    private boolean invokeStrategyBatch(Strategy strategy, List<Bar> batch) {
+        boolean success = true;
+        for (Bar bar : batch) {
+            try {
+                strategy.onBar(bar);
+            } catch (Throwable throwable) {
+                success = false;
+                strategyErrorCount.incrementAndGet();
+                log.error("strategy onBar failed, strategy={}, bar={}", strategy.getClass().getName(),
+                    JSON.toJSONString(bar), throwable);
+            }
+        }
+        try {
+            strategy.onBatch(batch);
+        } catch (Throwable throwable) {
+            success = false;
+            strategyErrorCount.incrementAndGet();
+            log.error("strategy onBatch failed, strategy={}, barType={}", strategy.getClass().getName(),
+                batch.getFirst().getType(), throwable);
+        }
+        return success;
+    }
+
+    private boolean saveDeliveryCheckpoint(List<Bar> batch) {
+        BarType type = batch.getFirst().getType();
+        boolean successful = true;
+        Map<String, LocalDateTime> checkpoints = new HashMap<>();
+        for (Bar bar : batch) {
+            checkpoints.merge(bar.getTradingDay(), bar.getTime(), Dispatcher::max);
+        }
+        for (Map.Entry<String, LocalDateTime> entry : checkpoints.entrySet()) {
+            try {
+                minuteBarStore.saveCheckpoint(checkpointKey(type, entry.getKey()), entry.getValue());
+            } catch (RuntimeException e) {
+                successful = false;
+                updateStorageHealth(false, "bar delivery checkpoint failed: " + e.getMessage());
+                log.error("failed to save {} delivery checkpoint for {} at {}", type, entry.getKey(),
+                    entry.getValue(), e);
+            }
+        }
+        return successful;
+    }
+
+    private static void releaseReservations(List<SerialExecutor> mailboxes) {
+        mailboxes.forEach(SerialExecutor::releaseReservedCapacity);
+    }
+
+    /**
+     * 返回只读健康快照。
+     *
+     * @return 当前行情与 Bar 管线健康状态
+     */
+    public HealthSnapshot healthSnapshot() {
+        Map<String, LocalDateTime> tickTimes;
+        int maximumMailboxDepth;
+        long maximumMailboxAgeMillis;
+        int pendingWindowCount;
+        synchronized (publicationLock) {
+            tickTimes = Map.copyOf(lastTickTimes);
+            pendingWindowCount = tickWindows.values().stream().mapToInt(Map::size).sum();
+            maximumMailboxDepth = strategyMailboxes.values().stream().mapToInt(SerialExecutor::pendingCount).max()
+                .orElse(0);
+            maximumMailboxAgeMillis = strategyMailboxes.values().stream()
+                .mapToLong(SerialExecutor::oldestEventAgeMillis).max().orElse(0L);
+        }
+        boolean callbackHealthy = maximumMailboxDepth <= MAX_PENDING_EVENTS_BEFORE_DEGRADED
+            && maximumMailboxAgeMillis <= MAX_STRATEGY_CALLBACK_LAG_MILLIS;
+        boolean healthy = init && pipelineHealthy && minuteBarStorageHealthy && callbackHealthy
+            && !deliveryRecoveryInProgress;
+        String reason = deliveryRecoveryInProgress ? "persisted bar recovery is still running"
+            : callbackHealthy ? healthReason : "strategy callback backlog exceeded live threshold";
+        return new HealthSnapshot(healthy, pipelineHealthy, minuteBarStorageHealthy, reason,
+            rejectedTickCount.get(), duplicateTickCount.get(), lateTickCount.get(), strategyErrorCount.get(),
+            persistedMinuteBarCount.get(), pendingTickCount.get(), maximumMailboxDepth, maximumMailboxAgeMillis,
+            pendingWindowCount, lastPersistenceDurationMillis.get(), lastSchedulerDelayMillis.get(), tickTimes);
+    }
+
+    /**
+     * 判断 Bar 管线是否可用于开仓。
+     *
+     * @return true 表示管线健康
+     */
+    public boolean isHealthy() {
+        return healthSnapshot().healthy();
+    }
+
+    /**
+     * 判断指定合约是否已具备当前交易日完整分钟 Bar 基线。
+     *
+     * @param symbol 合约
+     * @return true 表示已恢复或生成至少一个完整分钟 Bar
+     */
+    public boolean isSymbolBarReady(String symbol) {
+        synchronized (aggregationLock) {
+            Bar bar = lastMBarMap.get(symbol);
+            String tradingDay = currentTradingDay();
+            return bar != null && tradingDay != null && tradingDay.equals(bar.getTradingDay());
+        }
+    }
+
+    /**
+     * 在线性化健康边界内执行开仓提交，避免存储或回调管线在最终检查与原生报单之间降级。
+     *
+     * @param submitter 原生报单调用
+     * @return 原生调用结果
+     */
+    public int executeIfHealthy(IntSupplier submitter) {
+        synchronized (publicationLock) {
+            synchronized (healthCommitLock) {
+                HealthSnapshot snapshot = healthSnapshot();
+                if (!snapshot.healthy()) {
+                    throw new IllegalStateException("opening position is blocked because dispatcher is unhealthy: "
+                        + snapshot.reason());
+                }
+                return submitter.getAsInt();
+            }
+        }
+    }
+
+    private boolean canBuildAggregatedBar() {
+        return init && pipelineHealthy && minuteBarStorageHealthy;
+    }
+
+    private void markPipelineUnhealthy(String reason) {
+        synchronized (healthCommitLock) {
+            pipelineHealthy = false;
+            healthReason = reason;
+        }
+        log.error("market data pipeline degraded: {}", reason);
+    }
+
+    private void updateStorageHealth(boolean healthy, String reason) {
+        synchronized (healthCommitLock) {
+            minuteBarStorageHealthy = healthy;
+            healthReason = healthy && pipelineHealthy ? "healthy" : reason;
+        }
     }
 
     @Override
-    public void init() {
+    public synchronized void init() {
         if (init) {
             return;
         }
-
-        //创建mBar的文件夹
-        File mBarDir = new File(mBarPath);
-        if(!mBarDir.exists()) {
-            mBarDir.mkdirs();
+        if (terminationFuture.isDone()) {
+            throw new IllegalStateException("destroyed dispatcher cannot be initialized again");
         }
 
-        ioExecutor = initIoExecutor();
         dispatchExecutor = initDispatchExecutor();
-        timer = new Timer();
-
-        LocalDateTime nextMinute = LocalDateTime.now().plusMinutes(1).withSecond(1).withNano(0);
-        timer.scheduleAtFixedRate(mBarTask(), TimeUtils.of(nextMinute), 1000 * 60);
-
-        LocalDateTime nextFiveMinute = getNextFiveMinute();
-        timer.scheduleAtFixedRate(m_5BarTask(), TimeUtils.of(nextFiveMinute), 1000 * 60 * 5);
-
-        LocalDateTime nextHour = LocalDateTime.now().plusHours(1).withMinute(0).withSecond(3).withNano(0);
-        timer.scheduleAtFixedRate(hBarTask(), TimeUtils.of(nextHour), 1000 * 60 * 60);
-
-        LocalDateTime todayAtTail = LocalDateTime.now().withHour(14).withMinute(59).withSecond(3).withNano(0);
-        timer.scheduleAtFixedRate(tBarTask(), TimeUtils.of(todayAtTail), 1000 * 60 * 60 * 24);
-
-        //当日下午3点+5秒缓冲(等待分钟线全部生成完成)，
-        LocalDateTime todayAt3PM = LocalDateTime.now().withHour(15).withMinute(0).withSecond(5).withNano(0);
-        timer.scheduleAtFixedRate(dBarTask(), TimeUtils.of(todayAt3PM), 1000 * 60 * 60 * 24);
-
-
-        //加载当前交易日下最后一次的成交量
-        initLastBars();
-
-        this.init = true;
+        barScheduler = initBarScheduler();
+        pipelineHealthy = true;
+        minuteBarStorageHealthy = true;
+        healthReason = "healthy";
+        deliveryRecoveryInProgress = true;
+        init = true;
+        recoverPersistedTradingDays();
+        startedAt = LocalDateTime.now(clock);
+        deliveryRecoveryInProgress = false;
+        runFixedAggregateCycles(BarType.MINUTE_5, 5);
+        runFixedAggregateCycles(BarType.HOUR, 60);
+        scheduleBarTasks();
         log.info("Dispatcher init success");
-
-
-
     }
 
-    private static LocalDateTime getNextFiveMinute() {
-        LocalDateTime now = LocalDateTime.now();
-        int minute = now.getMinute();
-        int next5Min = ((minute / 5) + 1) * 5;
-        if (next5Min == 60) {
-            return now.withSecond(2).withNano(0).plusHours(1).withMinute(0);
-        } else {
-            return now.withMinute(next5Min).withSecond(2).withNano(0);
+    private void recoverPersistedTradingDays() {
+        Set<String> tradingDays = new java.util.TreeSet<>(minuteBarStore.listTradingDays());
+        String current = currentTradingDay();
+        if (current != null) {
+            tradingDays.add(current);
+        }
+        for (String tradingDay : tradingDays) {
+            java.util.Optional<LocalDateTime> latestStored = minuteBarStore.latestStoredMinute(tradingDay);
+            java.util.Optional<LocalDateTime> recovered = minuteBarStore.loadCheckpoint(
+                recoveryCheckpointKey(tradingDay));
+            if (!tradingDay.equals(current) && latestStored.isPresent() && recovered.isPresent()
+                && !recovered.get().isBefore(latestStored.get()) && !hasPendingTradingDayAggregate(tradingDay)) {
+                recoveredDeliveryTradingDays.add(tradingDay);
+                continue;
+            }
+            ensureTradingDayRestored(tradingDay);
+            recoverTradingDayDelivery(tradingDay);
+            if (!tradingDay.equals(current)) {
+                evictTradingDay(tradingDay);
+            }
         }
     }
 
-    private ExecutorService initIoExecutor() {
-        ThreadFactory threadFactory = new ThreadFactoryBuilder()
-                .setNameFormat("io-pool-%d")
-                .setUncaughtExceptionHandler((t, e) -> log.error("io exception", e)).build();
+    private boolean hasPendingTradingDayAggregate(String tradingDay) {
+        return hasReadyButUndelivered(BarType.TAIL, tradingDay)
+            || hasReadyButUndelivered(BarType.DAY, tradingDay);
+    }
 
-        int corePoolSize = Runtime.getRuntime().availableProcessors();
-        int maximumPoolSize = corePoolSize * 2 + 1;
-        return new ThreadPoolExecutor(corePoolSize,maximumPoolSize,300,TimeUnit.SECONDS,new LinkedBlockingDeque<>(),threadFactory);
+    private boolean hasReadyButUndelivered(BarType type, String tradingDay) {
+        return minuteBarStore.loadCheckpoint(readinessCheckpointKey(type, tradingDay)).isPresent()
+            && minuteBarStore.loadCheckpoint(checkpointKey(type, tradingDay)).isEmpty();
+    }
+
+    private void initializeAggregateCursors(String tradingDay) {
+        LocalDateTime now = LocalDateTime.now(clock);
+        java.util.Optional<LocalDateTime> fiveMinuteCheckpoint = minuteBarStore.loadCheckpoint(
+            checkpointKey(BarType.MINUTE_5, tradingDay));
+        java.util.Optional<LocalDateTime> hourCheckpoint = minuteBarStore.loadCheckpoint(
+            checkpointKey(BarType.HOUR, tradingDay));
+        LocalDateTime fiveMinuteCursor = fiveMinuteCheckpoint
+            .map(checkpoint -> checkpoint.plusMinutes(5)).orElseGet(() -> {
+                LocalDateTime earliest = earliestMinuteStart(5, tradingDay);
+                return earliest == null ? floorToPeriod(now, 5) : earliest;
+            });
+        LocalDateTime hourCursor = hourCheckpoint
+            .map(checkpoint -> checkpoint.plusHours(1)).orElseGet(() -> {
+                LocalDateTime earliest = earliestMinuteStart(60, tradingDay);
+                return earliest == null ? floorToPeriod(now, 60) : earliest;
+            });
+        aggregateCursors.put(BarType.MINUTE_5, fiveMinuteCursor);
+        aggregateCursors.put(BarType.HOUR, hourCursor);
+    }
+
+    private void replayUnacknowledgedMinuteBars(String tradingDay) {
+        LocalDateTime checkpoint = minuteBarStore.loadCheckpoint(checkpointKey(BarType.MINUTE, tradingDay))
+            .orElse(null);
+        List<Bar> replay = minuteBarsBySymbol.values().stream().flatMap(List::stream)
+            .filter(bar -> tradingDay.equals(bar.getTradingDay()))
+            .filter(bar -> checkpoint == null || bar.getTime().isAfter(checkpoint))
+            .sorted(Comparator.comparing(Bar::getTime).thenComparing(Bar::getSymbol)).toList();
+        int start = 0;
+        while (start < replay.size()) {
+            LocalDateTime minute = replay.get(start).getTime();
+            int end = start + 1;
+            while (end < replay.size() && minute.equals(replay.get(end).getTime())) {
+                end++;
+            }
+            dispatchBatchTracked(replay.subList(start, end)).join();
+            start = end;
+        }
+    }
+
+    private boolean isTradingDayCloseDate(String tradingDay) {
+        LocalDate closeDate = LocalDate.parse(tradingDay, java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+        return LocalDate.now(clock).equals(closeDate);
+    }
+
+    private void ensureTradingDayRestored(String tradingDay) {
+        synchronized (aggregationLock) {
+            if (restoredTradingDays.contains(tradingDay)) {
+                return;
+            }
+            restoreTradingDay(tradingDay);
+            restoredTradingDays.add(tradingDay);
+        }
+    }
+
+    /**
+     * 在行情连接锁之外完成交易日 WAL 恢复，避免 Strategy 重放回调反向调用交易 API 时死锁。
+     *
+     * @param tradingDay 待接收 Tick 的交易日
+     */
+    public void prepareTradingDay(String tradingDay) {
+        ensureTradingDayRestored(tradingDay);
+        activeTradingDay = tradingDay;
+        if (recoverTradingDayDelivery(tradingDay)) {
+            startedAt = LocalDateTime.now(clock);
+        }
+    }
+
+    private boolean recoverTradingDayDelivery(String tradingDay) {
+        if (!init || tradingDay == null) {
+            return false;
+        }
+        synchronized (aggregationLock) {
+            if (recoveredDeliveryTradingDays.contains(tradingDay)) {
+                return false;
+            }
+            boolean ownsRecoveryState = !deliveryRecoveryInProgress;
+            if (ownsRecoveryState) {
+                deliveryRecoveryInProgress = true;
+            }
+            try {
+                initializeAggregateCursors(tradingDay);
+                replayUnacknowledgedMinuteBars(tradingDay);
+                LocalDateTime latestMinute = latestMinuteTime(tradingDay);
+                if (latestMinute != null) {
+                    runFixedAggregateCyclesLocked(BarType.MINUTE_5, 5, floorToPeriod(latestMinute.plusMinutes(1), 5));
+                    runFixedAggregateCyclesLocked(BarType.HOUR, 60, floorToPeriod(latestMinute.plusMinutes(1), 60));
+                    replayClosedTradingDayAggregates(tradingDay);
+                    minuteBarStore.saveCheckpoint(recoveryCheckpointKey(tradingDay), latestMinute);
+                }
+                recoveredDeliveryTradingDays.add(tradingDay);
+            } catch (RuntimeException e) {
+                markPipelineUnhealthy("persisted bar recovery failed for " + tradingDay + ": " + e.getMessage());
+                throw e;
+            } finally {
+                if (ownsRecoveryState) {
+                    deliveryRecoveryInProgress = false;
+                }
+            }
+            return true;
+        }
+    }
+
+    private LocalDateTime latestMinuteTime(String tradingDay) {
+        return minuteBarsBySymbol.values().stream().flatMap(List::stream)
+            .filter(bar -> tradingDay.equals(bar.getTradingDay())).map(Bar::getTime)
+            .max(LocalDateTime::compareTo).orElse(null);
+    }
+
+    private void replayClosedTradingDayAggregates(String tradingDay) {
+        LocalDate closeDate = LocalDate.parse(tradingDay, java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+        LocalDate today = LocalDate.now(clock);
+        LocalTime now = LocalDateTime.now(clock).toLocalTime();
+        boolean tailClosed = minuteBarStore.loadCheckpoint(readinessCheckpointKey(BarType.TAIL, tradingDay))
+            .isPresent() && (closeDate.isBefore(today)
+            || closeDate.equals(today) && now.isAfter(LocalTime.of(14, 59, 3)));
+        boolean dayClosed = minuteBarStore.loadCheckpoint(readinessCheckpointKey(BarType.DAY, tradingDay))
+            .isPresent() && (closeDate.isBefore(today)
+            || closeDate.equals(today) && now.isAfter(LocalTime.of(15, 0, 5)));
+        if (tailClosed && minuteBarStore.loadCheckpoint(checkpointKey(BarType.TAIL, tradingDay)).isEmpty()) {
+            emitTradingDayAggregate(BarType.TAIL, tradingDay);
+        }
+        if (dayClosed && minuteBarStore.loadCheckpoint(checkpointKey(BarType.DAY, tradingDay)).isEmpty()) {
+            emitTradingDayAggregate(BarType.DAY, tradingDay);
+        }
+    }
+
+    private void evictTradingDay(String tradingDay) {
+        minuteBarsBySymbol.values().forEach(bars -> bars.removeIf(bar -> tradingDay.equals(bar.getTradingDay())));
+        minuteBarsBySymbol.entrySet().removeIf(entry -> entry.getValue().isEmpty());
+        lastMBarMap.entrySet().removeIf(entry -> tradingDay.equals(entry.getValue().getTradingDay()));
+    }
+
+    private void restoreTradingDay(String tradingDay) {
+        Map<String, List<Bar>> restored = minuteBarStore.loadTradingDay(tradingDay);
+        for (Map.Entry<String, List<Bar>> entry : restored.entrySet()) {
+            List<Bar> bars = entry.getValue().stream().map(Bar::copyOf).toList();
+            List<Bar> existing = minuteBarsBySymbol.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>());
+            for (Bar bar : bars) {
+                if (existing.stream().noneMatch(item -> item.getTime().equals(bar.getTime())
+                    && item.getTradingDay().equals(bar.getTradingDay()))) {
+                    existing.add(Bar.copyOf(bar));
+                }
+            }
+            existing.sort(Comparator.comparing(Bar::getTime));
+            if (!bars.isEmpty()) {
+                Bar last = bars.getLast();
+                Bar current = lastMBarMap.get(entry.getKey());
+                if (current == null || current.getTime().isBefore(last.getTime())) {
+                    lastMBarMap.put(entry.getKey(), Bar.copyOf(last));
+                }
+                LocalDateTime boundary = last.getTime().plusMinutes(1);
+                closedBeforeByTradingDay.merge(tradingDay, boundary, Dispatcher::max);
+                closingBeforeByTradingDay.merge(tradingDay, boundary, Dispatcher::max);
+            }
+        }
+    }
+
+    private void scheduleBarTasks() {
+        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDateTime nextMinute = now.plusMinutes(1).truncatedTo(ChronoUnit.MINUTES).plusSeconds(1);
+        scheduleAtFixedRate(mBarTask(), nextMinute, MINUTE_MILLIS);
+        scheduleAtFixedRate(m_5BarTask(), nextPeriod(now, 5).plusSeconds(2), FIVE_MINUTE_MILLIS);
+        scheduleAtFixedRate(hBarTask(), nextPeriod(now, 60).plusSeconds(3), HOUR_MILLIS);
+        scheduleAtFixedRate(tBarTask(), nextOccurrence(now, LocalTime.of(14, 59, 3)), DAY_MILLIS);
+        scheduleAtFixedRate(dBarTask(), nextOccurrence(now, LocalTime.of(15, 0, 5)), DAY_MILLIS);
+    }
+
+    private void scheduleAtFixedRate(Runnable task, LocalDateTime firstRun, long periodMillis) {
+        long initialDelayMillis = Math.max(0L, Duration.between(LocalDateTime.now(clock), firstRun).toMillis());
+        barScheduler.scheduleAtFixedRate(task, initialDelayMillis, periodMillis, TimeUnit.MILLISECONDS);
+    }
+
+    private TimerTask timerTask(String name, Runnable action) {
+        return new TimerTask() {
+            @Override
+            public void run() {
+                if (!init) {
+                    return;
+                }
+                try {
+                    action.run();
+                } catch (Throwable throwable) {
+                    markPipelineUnhealthy(name + " task failed: " + throwable.getMessage());
+                    log.error("{} task failed", name, throwable);
+                }
+            }
+        };
     }
 
     private ExecutorService initDispatchExecutor() {
-        ThreadFactory threadFactory = new ThreadFactoryBuilder()
-                .setNameFormat("dispatch-pool-%d")
-                .setUncaughtExceptionHandler((t, e) -> log.error("dispatch exception", e)).build();
+        int workers = Math.max(2, Runtime.getRuntime().availableProcessors());
+        int queueCapacity = Math.max(1, strategyList.size());
+        ThreadFactory factory = threadFactory("strategy-dispatch-%d", "strategy dispatch");
+        return new ThreadPoolExecutor(workers, workers, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(queueCapacity), factory, new ThreadPoolExecutor.AbortPolicy());
+    }
 
-        int corePoolSize = Runtime.getRuntime().availableProcessors();
-        int maximumPoolSize = corePoolSize * 2 + 1;
-        return new ThreadPoolExecutor(corePoolSize, maximumPoolSize, 300, TimeUnit.SECONDS, new LinkedBlockingDeque<>(), threadFactory);
+    private ScheduledExecutorService initBarScheduler() {
+        ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1,
+            threadFactory("bar-scheduler-%d", "bar scheduler"));
+        scheduler.setRemoveOnCancelPolicy(true);
+        return scheduler;
+    }
+
+    private static ThreadFactory threadFactory(String nameFormat, String component) {
+        return new ThreadFactoryBuilder().setNameFormat(nameFormat).setDaemon(true)
+            .setUncaughtExceptionHandler((thread, throwable) ->
+                log.error("{} uncaught exception", component, throwable))
+            .build();
     }
 
     @Override
-    public void destroy() {
-        if(timer != null) {
-            this.timer.cancel();
+    public synchronized void destroy() {
+        if (terminationFuture.isDone()) {
+            return;
         }
-        if(ioExecutor != null) {
-            ioExecutor.shutdown();
+        if (terminationWatcherStarted) {
+            throw new IllegalStateException("dispatcher termination is still pending");
         }
-        if(dispatchExecutor != null) {
-            dispatchExecutor.shutdown();
+        synchronized (aggregationLock) {
+            destroyOwnedResources();
         }
+    }
 
-        tickMap.clear();
-        lockMap.clear();
+    private void destroyOwnedResources() {
+        init = false;
+        pipelineHealthy = false;
+        healthReason = "dispatcher stopped";
 
+        List<ExecutorService> ownedExecutors = new ArrayList<>();
+        List<SerialExecutor> mailboxes;
+        synchronized (publicationLock) {
+            mailboxes = new ArrayList<>(strategyMailboxes.values());
+            mailboxes.forEach(SerialExecutor::close);
+            strategyMailboxes.clear();
+        }
+        boolean schedulerTerminated = shutdownOwned(barScheduler, "bar scheduler", ownedExecutors);
+        barScheduler = null;
+        CompletableFuture<Void> callbacksDrained = CompletableFuture.allOf(mailboxes.stream()
+            .map(SerialExecutor::drainFuture).toArray(CompletableFuture[]::new));
+        if (!awaitCallbackDrain(callbacksDrained)) {
+            ExecutorService pendingDispatchExecutor = dispatchExecutor;
+            dispatchExecutor = null;
+            startDrainTerminationWatcher(callbacksDrained, pendingDispatchExecutor, ownedExecutors);
+            throw new IllegalStateException("strategy callbacks did not drain within timeout");
+        }
+        boolean dispatchTerminated = shutdownOwned(dispatchExecutor, "dispatch executor", ownedExecutors);
+        dispatchExecutor = null;
+
+        if (!schedulerTerminated || !dispatchTerminated) {
+            startTerminationWatcher(ownedExecutors);
+            throw new IllegalStateException("dispatcher executors did not stop within timeout");
+        }
+        terminationFuture.complete(null);
         log.info("Dispatcher destroy success");
     }
 
-    private Bar buildBar(List<Tick> ticks) {
-        if (CollectionUtils.isEmpty(ticks)) {
-            return null;
+    private static boolean awaitCallbackDrain(CompletableFuture<Void> callbacksDrained) {
+        try {
+            callbacksDrained.get(EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (ExecutionException e) {
+            throw new IllegalStateException("strategy callback drain failed", e.getCause());
+        } catch (TimeoutException e) {
+            return false;
         }
-        Bar bar = new Bar();
-        bar.setTime(LocalDateTime.now());
-        bar.setType(BarType.MINUTE);
-        Tick first = ticks.getFirst();
-        Tick last = ticks.getLast();
-        bar.setTradingDay(first.getTradingDay());
-        bar.setSymbol(first.getSymbol());
-        bar.setExchange(first.getExchange());
-        bar.setOpen(first.getLastPrice());
-        bar.setClose(last.getLastPrice());
-
-        //注意，因为这里计算的原因，尽量不要盘中启动。
-        Bar prevBar = lastMBarMap.get(first.getSymbol());
-
-        int prevVolume = first.getPrevVolume() != 0 ? first.getPrevVolume() : (prevBar != null ? prevBar.getCumulativeVolume() : 0);
-        int volume = last.getVolume() - prevVolume;
-        bar.setVolume(volume);
-        bar.setCumulativeVolume(last.getVolume());
-
-        int prevOpenInterest = first.getPrevOpenInterest() != 0 ? first.getPrevOpenInterest() : (prevBar != null ? prevBar.getOpenInterest() : 0) ;
-        if (prevOpenInterest == 0) {
-            prevOpenInterest = first.getOpenInterest();
-        }
-        bar.setOpenInterest(last.getOpenInterest());
-        int newOpenInterest = last.getOpenInterest() - prevOpenInterest;
-        bar.setNewOpenInterest(newOpenInterest);
-
-        double high = first.getLastPrice();
-        double low = first.getLastPrice();
-        for (Tick tick : ticks) {
-            if (tick.getLastPrice() > high) {
-                high = tick.getLastPrice();
-            }
-            if (tick.getLastPrice() < low) {
-                low = tick.getLastPrice();
-            }
-        }
-        bar.setHigh(high);
-        bar.setLow(low);
-
-
-        double avg = (bar.getOpen() + bar.getHigh() + bar.getLow() + bar.getClose()) / 4;
-        double dev = avg * 0.1;
-        boolean outlier = Math.abs(bar.getOpen() - avg) > dev
-                || Math.abs(bar.getHigh() - avg) > dev
-                || Math.abs(bar.getLow() - avg) > dev
-                || Math.abs(bar.getClose() - avg) > dev;
-        if (outlier) {
-            log.error("outlier price bar:{},ticks:{}", JSON.toJSONString(bar), JSON.toJSONString(ticks));
-        }
-        return bar;
     }
 
-    private Bar buildBar(List<Bar> bars,BarType type) {
-        if (CollectionUtils.isEmpty(bars)) {
-            return null;
-        }
-        Bar bar = new Bar();
-        bar.setTime(LocalDateTime.now());
-        bar.setType(type);
-        Bar first = bars.getFirst();
-        Bar last = bars.getLast();
-        bar.setTradingDay(first.getTradingDay());
-        bar.setSymbol(first.getSymbol());
-        bar.setExchange(first.getExchange());
-        bar.setOpen(first.getOpen());
-        bar.setClose(last.getClose());
-
-        bar.setOpenInterest(last.getOpenInterest());
-        bar.setCumulativeVolume(last.getCumulativeVolume());
-
-        int volume = 0;
-        int newOpenInterest = 0;
-        double high = first.getHigh();
-        double low = first.getHigh();
-        for (Bar b : bars) {
-            if (b.getHigh() > high) {
-                high = b.getHigh();
+    private void startDrainTerminationWatcher(CompletableFuture<Void> callbacksDrained,
+        ExecutorService pendingDispatchExecutor, List<ExecutorService> alreadyShuttingDown) {
+        terminationWatcherStarted = true;
+        Thread watcher = new Thread(() -> {
+            try {
+                callbacksDrained.join();
+                if (pendingDispatchExecutor != null) {
+                    pendingDispatchExecutor.shutdown();
+                    while (!pendingDispatchExecutor.awaitTermination(1, TimeUnit.DAYS)) {
+                        // 持续等待 Strategy 回调线程退出，App 在此期间保留 Strategy 依赖。
+                    }
+                }
+                for (ExecutorService executor : alreadyShuttingDown) {
+                    while (!executor.awaitTermination(1, TimeUnit.DAYS)) {
+                        // 持续等待已发起关闭的资源退出。
+                    }
+                }
+                terminationFuture.complete(null);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                terminationFuture.completeExceptionally(e);
+            } catch (RuntimeException e) {
+                terminationFuture.completeExceptionally(e);
             }
-            if (b.getLow() < low) {
-                low = b.getLow();
-            }
-            volume += b.getVolume();
-            newOpenInterest+=b.getNewOpenInterest();
-        }
-        bar.setHigh(high);
-        bar.setLow(low);
-        bar.setVolume(volume);
-        bar.setNewOpenInterest(newOpenInterest);
-        return bar;
+        }, "dispatcher-drain-watcher");
+        watcher.setDaemon(true);
+        watcher.setUncaughtExceptionHandler((thread, throwable) -> terminationFuture.completeExceptionally(throwable));
+        watcher.start();
     }
 
-    private void initLastBars(){
-        String tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
-        String filePath = mBarPath + File.separator + tradingDay;
-        Map<String/*localSymbol*/,List<Bar>> mBarMap =  FileUtils.loadAll(filePath,BarType.MINUTE);
-        if(MapUtils.isEmpty( mBarMap)){
+    /**
+     * 返回所有 Dispatcher executor 完全停止的 Future。
+     *
+     * @return 终止 Future
+     */
+    public CompletableFuture<Void> terminationFuture() {
+        return terminationFuture;
+    }
+
+    private static boolean shutdownOwned(ExecutorService executor, String name, List<ExecutorService> owned) {
+        if (executor == null) {
+            return true;
+        }
+        owned.add(executor);
+        executor.shutdownNow();
+        try {
+            boolean terminated = executor.awaitTermination(EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (!terminated) {
+                log.warn("{} did not terminate within {} seconds", name, EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS);
+            }
+            return terminated;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("interrupted while shutting down {}", name, e);
+            return false;
+        }
+    }
+
+    private synchronized void startTerminationWatcher(List<ExecutorService> executors) {
+        if (terminationWatcherStarted) {
             return;
         }
-
-        mBarMap.forEach((localSymbol,mBars)->{
-            if(CollectionUtils.isEmpty(mBars)){return;}
-            Bar last = mBars.getLast();
-            lastMBarMap.put(last.getSymbol(),last);
-        });
-
+        terminationWatcherStarted = true;
+        Thread watcher = new Thread(() -> {
+            try {
+                for (ExecutorService executor : executors) {
+                    while (!executor.awaitTermination(1, TimeUnit.DAYS)) {
+                        log.warn("still waiting for dispatcher executor termination");
+                    }
+                }
+                terminationFuture.complete(null);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                terminationFuture.completeExceptionally(e);
+            }
+        }, "dispatcher-termination-watcher");
+        watcher.setDaemon(true);
+        watcher.setUncaughtExceptionHandler((thread, throwable) -> terminationFuture.completeExceptionally(throwable));
+        watcher.start();
     }
 
+    private Object symbolLock(MinuteSeriesKey seriesKey) {
+        synchronized (publicationLock) {
+            return symbolLocks.computeIfAbsent(seriesKey, ignored -> new Object());
+        }
+    }
 
+    private String currentTradingDay() {
+        String latestTickTradingDay = activeTradingDay;
+        if (latestTickTradingDay != null) {
+            return latestTickTradingDay;
+        }
+        try {
+            App app = App.instance();
+            LocalDateTime tradingDay = app == null ? null : app.tradingDay();
+            return tradingDay == null ? null : TimeUtils.formatDate(tradingDay);
+        } catch (RuntimeException e) {
+            log.warn("trading day is not available yet", e);
+            return null;
+        }
+    }
 
+    private static java.nio.file.Path defaultStoreRoot() {
+        App app = App.instance();
+        if (app == null) {
+            throw new IllegalStateException("App must be configured before Dispatcher construction");
+        }
+        return java.nio.file.Path.of(System.getProperty("user.home"), ".valiant", app.name(), "data", "mBar");
+    }
 
+    private static long configuredMaxTickAgeSeconds() {
+        App app = App.instance();
+        if (app == null || app.config() == null) {
+            return DEFAULT_MAX_TICK_AGE_SECONDS;
+        }
+        Long configured = app.config().getLong("marketDataMaxTickAgeSeconds");
+        return configured == null || configured <= 0 ? DEFAULT_MAX_TICK_AGE_SECONDS : configured;
+    }
+
+    private static LocalDateTime minuteOf(LocalDateTime time) {
+        return time.truncatedTo(ChronoUnit.MINUTES);
+    }
+
+    private static LocalDateTime floorToPeriod(LocalDateTime time, int periodMinutes) {
+        LocalDateTime hour = time.truncatedTo(ChronoUnit.HOURS);
+        int minute = (time.getMinute() / periodMinutes) * periodMinutes;
+        return hour.plusMinutes(minute);
+    }
+
+    private static LocalDateTime nextPeriod(LocalDateTime now, int periodMinutes) {
+        return floorToPeriod(now, periodMinutes).plusMinutes(periodMinutes);
+    }
+
+    private static LocalDateTime nextOccurrence(LocalDateTime now, LocalTime time) {
+        LocalDateTime candidate = LocalDateTime.of(now.toLocalDate(), time);
+        return candidate.isAfter(now) ? candidate : candidate.plusDays(1);
+    }
+
+    private static LocalDateTime max(LocalDateTime left, LocalDateTime right) {
+        if (left == null) {
+            return right;
+        }
+        if (right == null) {
+            return left;
+        }
+        return left.isAfter(right) ? left : right;
+    }
+
+    private static String aggregateKey(BarType type, String symbol, LocalDateTime start) {
+        return type + "|" + symbol + "|" + start;
+    }
+
+    private static String checkpointKey(BarType type, String tradingDay) {
+        return "delivery-" + type + "-" + tradingDay;
+    }
+
+    private static String readinessCheckpointKey(BarType type, String tradingDay) {
+        return "ready-" + type + "-" + tradingDay;
+    }
+
+    private static String recoveryCheckpointKey(String tradingDay) {
+        return "recovered-" + tradingDay;
+    }
+
+    private final class BatchAcknowledgement {
+
+        private final List<Bar> batch;
+
+        private final AtomicInteger remaining;
+
+        private final AtomicBoolean successful = new AtomicBoolean(true);
+
+        private final AtomicBoolean finalized = new AtomicBoolean();
+
+        private final CompletableFuture<Void> completion = new CompletableFuture<>();
+
+        private BatchAcknowledgement(List<Bar> batch, int consumerCount) {
+            this.batch = batch.stream().map(Bar::copyOf).toList();
+            this.remaining = new AtomicInteger(consumerCount);
+        }
+
+        private void complete(boolean success) {
+            if (!success) {
+                successful.set(false);
+            }
+            boolean allCompleted = remaining.get() == 0 || remaining.decrementAndGet() == 0;
+            if (!allCompleted || !finalized.compareAndSet(false, true)) {
+                return;
+            }
+            if (successful.get()) {
+                if (saveDeliveryCheckpoint(batch)) {
+                    completion.complete(null);
+                } else {
+                    completion.completeExceptionally(new IllegalStateException("bar delivery checkpoint failed"));
+                }
+            } else {
+                markPipelineUnhealthy("strategy callback failed before delivery checkpoint");
+                completion.completeExceptionally(new IllegalStateException("strategy callback failed"));
+            }
+        }
+
+        private CompletableFuture<Void> completion() {
+            return completion;
+        }
+    }
+
+    private record MinuteSeriesKey(String tradingDay, String symbol) {
+    }
+
+    private record MinuteCandidate(MinuteSeriesKey seriesKey, LocalDateTime minute, List<Tick> ticks) {
+    }
+
+    private record MinuteWindowKey(MinuteSeriesKey seriesKey, LocalDateTime minute) {
+    }
+
+    /**
+     * Dispatcher 健康状态快照。
+     *
+     * @param healthy 是否可用于开仓
+     * @param pipelineHealthy Tick 与回调管线是否健康
+     * @param storageHealthy 分钟 Bar 权威日志是否健康
+     * @param reason 最近健康状态原因
+     * @param rejectedTicks 非法或陈旧 Tick 数
+     * @param duplicateTicks 重复 Tick 数
+     * @param lateTicks 迟到 Tick 数
+     * @param strategyErrors Strategy 回调异常数
+     * @param persistedMinuteBars 已确认分钟 Bar 数
+     * @param pendingTicks 内存中待关闭 Tick 数
+     * @param maximumMailboxDepth 最大 Strategy mailbox 深度
+     * @param maximumMailboxAgeMillis 最老 Strategy 事件等待时间
+     * @param pendingWindowCount 待关闭事件时间窗口数
+     * @param lastPersistenceDurationMillis 最近一分钟批次持久化耗时
+     * @param lastSchedulerDelayMillis 最近分钟调度跨窗延迟
+     * @param lastTickTimes 每合约最后有效事件时间
+     */
+    public record HealthSnapshot(boolean healthy, boolean pipelineHealthy, boolean storageHealthy, String reason,
+        long rejectedTicks, long duplicateTicks, long lateTicks, long strategyErrors, long persistedMinuteBars,
+        long pendingTicks, int maximumMailboxDepth, long maximumMailboxAgeMillis,
+        int pendingWindowCount, long lastPersistenceDurationMillis, long lastSchedulerDelayMillis,
+        Map<String, LocalDateTime> lastTickTimes) {
+    }
+
+    static final class SerialExecutor implements Executor {
+
+        private final Queue<QueuedTask> tasks = new ArrayDeque<>();
+
+        private final Executor executor;
+
+        private final Semaphore capacity;
+
+        private final CompletableFuture<Void> drainFuture = new CompletableFuture<>();
+
+        private QueuedTask active;
+
+        private boolean closed;
+
+        SerialExecutor(Executor executor) {
+            this(executor, MAX_PENDING_EVENTS_PER_STRATEGY);
+        }
+
+        SerialExecutor(Executor executor, int maximumPendingEvents) {
+            this.executor = executor;
+            this.capacity = new Semaphore(maximumPendingEvents);
+        }
+
+        @Override
+        public void execute(Runnable command) {
+            reserveCapacity();
+            executeReserved(command);
+        }
+
+        private void reserveCapacity() {
+            synchronized (this) {
+                if (closed) {
+                    throw new RejectedExecutionException("serial executor is closed");
+                }
+            }
+            if (!capacity.tryAcquire()) {
+                throw new RejectedExecutionException("serial executor queue is full");
+            }
+        }
+
+        private synchronized void executeReserved(Runnable command) {
+            if (closed) {
+                capacity.release();
+                throw new RejectedExecutionException("serial executor is closed");
+            }
+            Runnable guardedCommand = () -> {
+                try {
+                    command.run();
+                } finally {
+                    capacity.release();
+                    scheduleNext();
+                }
+            };
+            tasks.offer(new QueuedTask(guardedCommand, System.nanoTime()));
+            if (active == null) {
+                scheduleNext();
+            }
+        }
+
+        private void releaseReservedCapacity() {
+            capacity.release();
+        }
+
+        private synchronized void scheduleNext() {
+            active = tasks.poll();
+            if (active == null) {
+                if (closed) {
+                    drainFuture.complete(null);
+                }
+                return;
+            }
+            try {
+                executor.execute(active.command());
+            } catch (RejectedExecutionException e) {
+                capacity.release();
+                active = null;
+                int queuedTaskCount = tasks.size();
+                tasks.clear();
+                capacity.release(queuedTaskCount);
+                closed = true;
+                drainFuture.completeExceptionally(e);
+                throw e;
+            }
+        }
+
+        private synchronized void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (active == null && tasks.isEmpty()) {
+                drainFuture.complete(null);
+            }
+        }
+
+        private CompletableFuture<Void> drainFuture() {
+            return drainFuture;
+        }
+
+        private synchronized int pendingCount() {
+            return tasks.size() + (active == null ? 0 : 1);
+        }
+
+        private synchronized long oldestEventAgeMillis() {
+            QueuedTask oldest = active == null ? tasks.peek() : active;
+            if (oldest == null) {
+                return 0L;
+            }
+            return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - oldest.enqueuedNanos());
+        }
+
+        private record QueuedTask(Runnable command, long enqueuedNanos) {
+        }
+    }
 }

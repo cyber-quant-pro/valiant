@@ -17,11 +17,16 @@ import com.cyberquant.valiant.utils.RequestUtils;
 import com.cyberquant.valiant.utils.SymbolUtils;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.cyberquant.valiant.utils.RequestUtils.*;
 
@@ -31,10 +36,18 @@ public class TdApi implements LifeCycle {
 
     private static final int REGISTER_FRONT_REQ_ID = -1000;
 
+    private static final long ORDER_CONTEXT_RETENTION_SECONDS = 60;
+
     private final App app;
 
     private CThostFtdcTraderApi api;
     private CtpTraderCallback spi;
+
+    private volatile int frontId;
+
+    private volatile int sessionId;
+
+    private final ConcurrentMap<Integer, OrderContext> pendingOrders = new ConcurrentHashMap<>();
 
     private final JSONObject connectInfo;
 
@@ -73,7 +86,7 @@ public class TdApi implements LifeCycle {
         log.info("trading day:{}", api.GetTradingDay());
 
         CompletableFuture<Void> f = registerFront();
-        spi = new CtpTraderCallback(api);
+        spi = new CtpTraderCallback();
         api.RegisterSpi(spi);
         api.SubscribePrivateTopic(THOST_TE_RESUME_TYPE.THOST_TERT_QUICK);
         api.SubscribePublicTopic(THOST_TE_RESUME_TYPE.THOST_TERT_QUICK);
@@ -113,7 +126,13 @@ public class TdApi implements LifeCycle {
 
     @Override
     public void destroy() {
-        api.Release();
+        CThostFtdcTraderApi currentApi = api;
+        api = null;
+        spi = null;
+        if (currentApi != null) {
+            currentApi.Release();
+        }
+        pendingOrders.clear();
         log.info("tdApi destroy success");
     }
 
@@ -200,14 +219,36 @@ public class TdApi implements LifeCycle {
         orderField.setForceCloseReason(ctp4jConstants.THOST_FTDC_FCC_NotForceClose);
 
         int reqId = RequestUtils.nextId();
-        orderField.setOrderRef(String.valueOf(reqId));
-        CompletableFuture<String> res = call(requestId -> api.ReqOrderInsert(orderField, requestId), reqId);
+        String orderRef = String.valueOf(reqId);
+        orderField.setOrderRef(orderRef);
+        orderField.setRequestID(reqId);
+        OrderContext orderContext = new OrderContext(orderRef);
+        pendingOrders.put(reqId, orderContext);
+        CompletableFuture<String> res;
+        try {
+            res = call(requestId -> {
+                if (open) {
+                    return app.executeWithMarketDataGuard(instrumentID,
+                        () -> api.ReqOrderInsert(orderField, requestId));
+                }
+                return api.ReqOrderInsert(orderField, requestId);
+            }, reqId);
+        } catch (RuntimeException e) {
+            pendingOrders.remove(reqId, orderContext);
+            throw e;
+        }
+        res.whenComplete((result, throwable) -> scheduleOrderContextCleanup(reqId, orderContext));
 
         AccountHolder accountHolder = App.instance().tool(AccountHolder.class);
         if (accountHolder != null) {
             accountHolder.watch(exchangeId, instrumentID, direction, price, volume, open);
         }
         return res;
+    }
+
+    private void scheduleOrderContextCleanup(int requestId, OrderContext orderContext) {
+        CompletableFuture.delayedExecutor(ORDER_CONTEXT_RETENTION_SECONDS, TimeUnit.SECONDS)
+                .execute(() -> pendingOrders.remove(requestId, orderContext));
     }
 
     public CompletableFuture<String> orderCancel(String orderSysId, String exchangeId, String instrumentId) {
@@ -331,13 +372,7 @@ public class TdApi implements LifeCycle {
         return call(requestId -> api.ReqQryTradingAccount(req, requestId), RequestUtils.nextId());
     }
 
-    private static class CtpTraderCallback extends CThostFtdcTraderSpi {
-
-        private CThostFtdcTraderApi api;
-
-        public CtpTraderCallback(CThostFtdcTraderApi api) {
-            this.api = api;
-        }
+    private class CtpTraderCallback extends CThostFtdcTraderSpi {
 
         @Override
         public void OnHeartBeatWarning(int nTimeLapse) {
@@ -360,6 +395,11 @@ public class TdApi implements LifeCycle {
         @Override
         public void OnRspUserLogin(CThostFtdcRspUserLoginField pRspUserLogin, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
             log.debug("OnRspUserLogin pRspUserLogin:{},pRspInfo:{},nRequestID:{}", JSON.toJSONString(pRspUserLogin), JSON.toJSONString(pRspInfo), nRequestID);
+            if (pRspUserLogin != null && (pRspInfo == null || pRspInfo.getErrorID() == 0)) {
+                frontId = pRspUserLogin.getFrontID();
+                sessionId = pRspUserLogin.getSessionID();
+                advanceOrderRef(pRspUserLogin.getMaxOrderRef());
+            }
             handleResponse(pRspUserLogin, pRspInfo, nRequestID, bIsLast);
         }
 
@@ -384,12 +424,21 @@ public class TdApi implements LifeCycle {
         @Override
         public void OnRspOrderInsert(CThostFtdcInputOrderField pInputOrder, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
             log.debug("OnRspOrderInsert pInputOrder:{}, pRspInfo:{}, nRequestID:{},bIsLast:{}", JSON.toJSONString(pInputOrder), JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            if (pInputOrder != null) {
+                completeOrderRequest(pInputOrder.getOrderRef(), nRequestID, pInputOrder, pRspInfo);
+            }
         }
 
         @Override
         public void OnErrRtnOrderInsert(CThostFtdcInputOrderField pInputOrder, CThostFtdcRspInfoField pRspInfo) {
             log.debug("OnErrRtnOrderInsert pInputOrder:{}, pRspInfo:{}", JSON.toJSONString(pInputOrder), JSON.toJSONString(pRspInfo));
-            if (pRspInfo != null && pRspInfo.getErrorMsg() != null) {
+            OrderContext orderContext = null;
+            if (pInputOrder != null) {
+                orderContext = completeOrderRequest(pInputOrder.getOrderRef(), pInputOrder.getRequestID(),
+                        pInputOrder, pRspInfo);
+            }
+            if (orderContext != null && pRspInfo != null && pRspInfo.getErrorMsg() != null
+                    && orderContext.markFailureNotified()) {
                 String localSymbol = SymbolUtils.localSymbol(pInputOrder.getInstrumentID(), pInputOrder.getExchangeID());
                 Direction direction = Objects.equals(String.valueOf(pInputOrder.getDirection()), String.valueOf(ctp4jConstants.THOST_FTDC_D_Buy)) ? Direction.BUY : Direction.SELL;
                 int volume = pInputOrder.getVolumeTotalOriginal();
@@ -401,6 +450,9 @@ public class TdApi implements LifeCycle {
         @Override
         public void OnRtnOrder(CThostFtdcOrderField pOrder) {
             log.debug("OnRtnOrder orderStatus:{},pOrder:{}", pOrder.getStatusMsg(), JSON.toJSONString(pOrder));
+            if (pOrder.getFrontID() == frontId && pOrder.getSessionID() == sessionId) {
+                completeOrderRequest(pOrder.getOrderRef(), pOrder, null);
+            }
             //监控此订单,超时自动取消
             TimeoutCanceller timeoutCanceller = App.instance().toolList().stream().filter(t -> t instanceof TimeoutCanceller).map(t -> (TimeoutCanceller) t).findFirst().orElse(null);
             if (timeoutCanceller != null) {
@@ -585,6 +637,7 @@ public class TdApi implements LifeCycle {
         @Override
         public void OnRspError(CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
             log.debug("OnRspError pRspInfo:{}, nRequestID:{}, bIsLast:{}", JSON.toJSONString(pRspInfo), nRequestID, bIsLast);
+            handleResponseIfPending(null, pRspInfo, nRequestID, bIsLast);
         }
 
         @Override
@@ -597,6 +650,64 @@ public class TdApi implements LifeCycle {
         public void OnRtnTrade(CThostFtdcTradeField pTrade) {
             log.debug("OnRtnTrade pTrade:{}", JSON.toJSONString(pTrade));
 
+        }
+
+        private OrderContext completeOrderRequest(String orderRef, Object data, CThostFtdcRspInfoField responseInfo) {
+            if (StringUtils.isBlank(orderRef)) {
+                return null;
+            }
+            try {
+                int requestId = Integer.parseInt(orderRef.trim());
+                OrderContext orderContext = pendingOrders.get(requestId);
+                if (orderContext == null || !Objects.equals(orderContext.orderRef(), orderRef)) {
+                    log.debug("ignore order callback not owned by current session,orderRef:{}", orderRef);
+                    return null;
+                }
+                handleResponseIfPending(data, responseInfo, requestId, true);
+                return orderContext;
+            } catch (NumberFormatException e) {
+                log.debug("ignore non-numeric orderRef:{}", orderRef);
+                return null;
+            }
+        }
+
+        private OrderContext completeOrderRequest(String orderRef, int requestId, Object data,
+            CThostFtdcRspInfoField responseInfo) {
+            if (!Objects.equals(orderRef, String.valueOf(requestId))) {
+                log.warn("ignore order callback with mismatched orderRef:{} and requestId:{}", orderRef, requestId);
+                return null;
+            }
+            return completeOrderRequest(orderRef, data, responseInfo);
+        }
+
+        private void advanceOrderRef(String maxOrderRef) {
+            if (StringUtils.isBlank(maxOrderRef)) {
+                return;
+            }
+            try {
+                RequestUtils.advanceRequestId(Integer.parseInt(maxOrderRef.trim()));
+            } catch (NumberFormatException e) {
+                log.warn("ignore non-numeric maxOrderRef:{}", maxOrderRef);
+            }
+        }
+    }
+
+    private static final class OrderContext {
+
+        private final String orderRef;
+
+        private final AtomicBoolean failureNotified = new AtomicBoolean();
+
+        private OrderContext(String orderRef) {
+            this.orderRef = orderRef;
+        }
+
+        private String orderRef() {
+            return orderRef;
+        }
+
+        private boolean markFailureNotified() {
+            return failureNotified.compareAndSet(false, true);
         }
     }
 }

@@ -8,6 +8,7 @@ import com.cyberquant.valiant.type.Direction;
 import com.cyberquant.valiant.type.Offset;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.*;
+import org.apache.commons.lang3.StringUtils;
 
 /**
  * 消息推送工具类，目前仅支持飞书推送
@@ -16,6 +17,8 @@ import okhttp3.*;
 public class PostUtils {
 
     private static final OkHttpClient client = new OkHttpClient();
+
+    private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
 
     public static void orderFail(String localSymbol, Offset offset, Direction direction,int volume, String reason){
         JSONObject post = postTpl();
@@ -78,22 +81,22 @@ public class PostUtils {
 
 
     private static void feishuPost(String jsonBody){
-        if(!App.instance().config().containsKey("webhook")){
+        String webhook = App.instance().config().getString("webhook");
+        if (StringUtils.isBlank(webhook)) {
             log.debug("webhook not config,ignore!");
+            return;
         }
 
-        MediaType JSON = MediaType.parse("application/json; charset=utf-8");
-
-        RequestBody body = RequestBody.create(jsonBody, JSON);
-
-        Request request = new Request.Builder()
-                .url(App.instance().config().getString("webhook"))
-                .post(body)
-                .build();
-
-        try (Response response = client.newCall(request).execute()) {
-        }catch (Throwable e){
-            log.error(e.getMessage(),e);
+        try {
+            RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
+            Request request = new Request.Builder().url(webhook).post(body).build();
+            try (Response response = client.newCall(request).execute()) {
+                if (!response.isSuccessful()) {
+                    log.warn("feishu post failed, responseCode={}", response.code());
+                }
+            }
+        } catch (Exception e) {
+            log.error("feishu post error", e);
         }
     }
 

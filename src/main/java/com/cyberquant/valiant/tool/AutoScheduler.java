@@ -1,16 +1,25 @@
 package com.cyberquant.valiant.tool;
 
 import com.cyberquant.valiant.App;
+import lombok.extern.slf4j.Slf4j;
 
-import java.time.*;
+import java.time.DayOfWeek;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.Objects;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
+@Slf4j
 public class AutoScheduler {
-    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1);
+
+    private static final AtomicInteger THREAD_COUNTER = new AtomicInteger();
+
+    private final ScheduledExecutorService scheduler = createScheduler();
 
     // 定义任务时间
     private static final LocalTime INIT_DAY = LocalTime.of(8, 45);    // 日盘 init
@@ -24,21 +33,53 @@ public class AutoScheduler {
     private static final LocalTime NIGHT_START = LocalTime.of(21, 0);
     private static final LocalTime NIGHT_END = LocalTime.of(2, 30);
 
-    private App app;
+    private final App app;
+
+    private boolean scheduled;
+
+    private boolean shutdown;
 
     public AutoScheduler(App app) {
         this.app = app;
     }
 
-    public void schedule() {
-        // 检查启动时是否需要立即执行 init
-        checkAndRunInitAtStartup();
+    public synchronized void schedule() {
+        if (shutdown) {
+            throw new IllegalStateException("AutoScheduler has been shutdown");
+        }
+        if (scheduled) {
+            log.debug("AutoScheduler already scheduled, ignore duplicate schedule");
+            return;
+        }
+        scheduled = true;
 
-        // 调度任务
+        runSafely("Startup Init", this::checkAndRunInitAtStartup);
         scheduleTask("Day Init", INIT_DAY, app::init, true);
         scheduleTask("Day Destroy", DESTROY_DAY, app::destroy, true);
         scheduleTask("Night Init", INIT_NIGHT, app::init, true);
         scheduleTask("Night Destroy", DESTROY_NIGHT, app::destroy, false);
+        log.info("AutoScheduler schedule success");
+    }
+
+    public synchronized void shutdown() {
+        if (shutdown) {
+            return;
+        }
+        shutdown = true;
+        scheduler.shutdownNow();
+        if (Thread.currentThread().getName().startsWith("auto-scheduler-")) {
+            log.info("AutoScheduler shutdown requested by scheduler thread");
+            return;
+        }
+        try {
+            if (!scheduler.awaitTermination(5, TimeUnit.SECONDS)) {
+                log.warn("AutoScheduler did not terminate within timeout");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("Interrupted while shutting down AutoScheduler", e);
+        }
+        log.info("AutoScheduler shutdown success");
     }
 
     private void scheduleTask(String taskName, LocalTime targetTime, Runnable task, boolean workdayOnly) {
@@ -49,9 +90,27 @@ public class AutoScheduler {
             // 检查是否需要执行（工作日限制或次日凌晨）
             if ((!workdayOnly || day.getValue() <= 5) &&
                     (Objects.equals("Night Destroy",taskName) || day.getValue() != 5 || targetTime != DESTROY_NIGHT)) {
-                task.run();
+                runSafely(taskName, task);
             }
         }, calculateInitialDelay(targetTime, workdayOnly), 24 * 60 * 60, TimeUnit.SECONDS);
+    }
+
+    void runSafely(String taskName, Runnable task) {
+        try {
+            task.run();
+        } catch (VirtualMachineError | ThreadDeath fatal) {
+            throw fatal;
+        } catch (Throwable throwable) {
+            log.error("AutoScheduler task {} failed", taskName, throwable);
+        }
+    }
+
+    synchronized boolean isScheduled() {
+        return scheduled;
+    }
+
+    synchronized boolean isShutdown() {
+        return shutdown;
     }
 
     private long calculateInitialDelay(LocalTime targetTime, boolean workdayOnly) {
@@ -102,5 +161,17 @@ public class AutoScheduler {
                 now.isAfter(nightStart) && now.isBefore(nightEnd)) {
             app.init();
         }
+    }
+
+    private static ScheduledExecutorService createScheduler() {
+        ThreadFactory threadFactory = runnable -> {
+            Thread thread = new Thread(runnable, "auto-scheduler-" + THREAD_COUNTER.incrementAndGet());
+            thread.setUncaughtExceptionHandler((currentThread, throwable) ->
+                    log.error("Uncaught exception in {}", currentThread.getName(), throwable));
+            return thread;
+        };
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, threadFactory);
+        executor.setRemoveOnCancelPolicy(true);
+        return executor;
     }
 }

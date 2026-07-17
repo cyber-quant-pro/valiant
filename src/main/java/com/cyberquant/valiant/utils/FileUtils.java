@@ -16,6 +16,7 @@ import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.stream.Stream;
 
 
 @Slf4j
@@ -25,32 +26,53 @@ public class FileUtils {
 
 
     public static List<Bar> load(String filePath,BarType barType) {
-        if(!filePath.endsWith("csv")){
-            log.warn("The file {} is not a CSV file", filePath);
+        try {
+            return loadStrict(filePath, barType);
+        } catch (RuntimeException e) {
+            log.error("load bar error: {}", filePath, e);
             return Lists.newArrayList();
         }
+    }
 
-        applyDefaultHeader(filePath);
-
+    /**
+     * 严格加载完整 CSV。任一表头、列数或 Bar 不变量错误时整体失败，不返回已解析前缀。
+     *
+     * @param filePath CSV 路径
+     * @param barType Bar 类型
+     * @return 完整 Bar 列表
+     */
+    public static List<Bar> loadStrict(String filePath, BarType barType) {
+        if (!filePath.endsWith("csv")) {
+            throw new IllegalArgumentException("The file is not a CSV file: " + filePath);
+        }
         Path path = Path.of(filePath);
-        if(!Files.exists(path)){
-            log.warn("The file {} does not exist", filePath);
-            return Lists.newArrayList();
+        if (!Files.exists(path)) {
+            throw new IllegalArgumentException("The file does not exist: " + filePath);
         }
 
         String localSymbol = filename(filePath);
         List<Bar> bars = Lists.newArrayList();
-
         try (BufferedReader reader = Files.newBufferedReader(path)) {
-            List<String> lines = reader.lines().toList();
-            for(int i=1;i<lines.size();i++){
-                Bar bar = barOf(lines.get(i),localSymbol,barType);
-                bars.add(bar);
+            String header = reader.readLine();
+            if (!StringUtils.equals(header, DEFAULT_BAR_HEADER)) {
+                throw new IllegalStateException("unexpected bar header: " + header);
             }
-        } catch (Exception e) {
-            log.error("load bar error: {}", filePath, e);
+            String line;
+            int lineNumber = 1;
+            while ((line = reader.readLine()) != null) {
+                lineNumber++;
+                try {
+                    Bar bar = barOf(line, header, localSymbol, barType);
+                    validateLoadedBar(bar);
+                    bars.add(bar);
+                } catch (RuntimeException e) {
+                    throw new IllegalStateException("invalid bar at " + filePath + ":" + lineNumber, e);
+                }
+            }
+            return bars;
+        } catch (IOException e) {
+            throw new UncheckedIOException("load bar error: " + filePath, e);
         }
-        return bars;
     }
 
     public static Map<String/*localSymbol*/,List<Bar>> loadAll(String dirPath,BarType barType) {
@@ -76,8 +98,8 @@ public class FileUtils {
         List<String> filePaths = new ArrayList<>();
         Path dirPath = Paths.get(dirPathStr);
 
-        try {
-            Files.walk(dirPath)
+        try (Stream<Path> paths = Files.walk(dirPath)) {
+            paths
                     .filter(Files::isRegularFile) // 只获取文件，不包括目录
                     .forEach(path -> filePaths.add(path.toAbsolutePath().toString()));
         } catch (IOException e) {
@@ -94,31 +116,48 @@ public class FileUtils {
      * @param bar      要追加的 Bar 对象
      */
     public static void append(String filePath, Bar bar) {
-
         if (!filePath.endsWith("csv")) {
             log.warn("The file {} is not a CSV file", filePath);
             return;
         }
 
         applyDefaultHeader(filePath);
-
-        Path path = Path.of(filePath);
-        File file = path.toFile();
-
         try {
-            if (!file.exists()) {
-                Files.createDirectories(path.getParent());
-                PrintWriter writer = new PrintWriter(Files.newOutputStream(path, StandardOpenOption.CREATE, StandardOpenOption.APPEND));
-                writer.println(DEFAULT_BAR_HEADER);
-                writer.println(lineOf(bar));
-                writer.close();
-            } else {
-                PrintWriter writer = new PrintWriter(Files.newOutputStream(path, StandardOpenOption.APPEND));
-                writer.println(lineOf(bar));
-                writer.close();
-            }
+            appendInternal(filePath, bar);
         } catch (Exception e) {
             log.error("append bar error: {}", filePath, e);
+        }
+    }
+
+    public static void appendOrThrow(String filePath, Bar bar) {
+        if (!filePath.endsWith("csv")) {
+            throw new IllegalArgumentException("The file is not a CSV file: " + filePath);
+        }
+        applyDefaultHeader(filePath);
+        try {
+            appendInternal(filePath, bar);
+        } catch (IOException e) {
+            throw new UncheckedIOException("append bar error: " + filePath, e);
+        }
+    }
+
+    private static void appendInternal(String filePath, Bar bar) throws IOException {
+        Path path = Path.of(filePath);
+        boolean fileExists = Files.exists(path);
+        if (!fileExists) {
+            Files.createDirectories(path.getParent());
+        }
+        StandardOpenOption[] options = fileExists
+                ? new StandardOpenOption[] {StandardOpenOption.APPEND}
+                : new StandardOpenOption[] {StandardOpenOption.CREATE, StandardOpenOption.APPEND};
+        try (PrintWriter writer = new PrintWriter(Files.newOutputStream(path, options))) {
+            if (!fileExists) {
+                writer.println(DEFAULT_BAR_HEADER);
+            }
+            writer.println(lineOf(bar));
+            if (writer.checkError()) {
+                throw new IOException("failed to flush bar data: " + filePath);
+            }
         }
     }
 
@@ -255,6 +294,10 @@ public class FileUtils {
         String[] fields = header.split(",");
         String[] contents = line.split(",",-1);
 
+        if (contents.length != fields.length) {
+            throw new IllegalArgumentException("bar column count mismatch");
+        }
+
         emptyAsNull(contents);
 
         Map<String,String> obj = Maps.newHashMap();
@@ -280,6 +323,20 @@ public class FileUtils {
 
         return bar;
 
+    }
+
+    private static void validateLoadedBar(Bar bar) {
+        if (bar == null || bar.getTime() == null || bar.getExchange() == null || bar.getSymbol() == null) {
+            throw new IllegalArgumentException("bar identity is incomplete");
+        }
+        if (!Double.isFinite(bar.getOpen()) || !Double.isFinite(bar.getHigh()) || !Double.isFinite(bar.getLow())
+            || !Double.isFinite(bar.getClose())) {
+            throw new IllegalArgumentException("bar contains non-finite price");
+        }
+        if (bar.getHigh() < Math.max(bar.getOpen(), bar.getClose())
+            || bar.getLow() > Math.min(bar.getOpen(), bar.getClose()) || bar.getVolume() < 0) {
+            throw new IllegalArgumentException("bar invariant violated");
+        }
     }
 
 

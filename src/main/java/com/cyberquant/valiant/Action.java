@@ -89,6 +89,7 @@ public class Action {
             log.info("buyOpen:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this buyOpen", App.instance().tradingDay(), localSymbol, price, volume);
             return;
         }
+        ensureMarketDataReadyForOpen(localSymbol);
 
         this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), true, price, volume, true);
         log.info("buyOpen:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
@@ -117,6 +118,7 @@ public class Action {
             log.info("sellOpen:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this sellOpen", App.instance().tradingDay(), localSymbol, price, volume);
             return;
         }
+        ensureMarketDataReadyForOpen(localSymbol);
         this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), false, price, volume, true);
         log.info("sellOpen:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
     }
@@ -130,6 +132,14 @@ public class Action {
      */
     public synchronized void openShort(String localSymbol, double price, int volume) {
         sellOpen(localSymbol, price, volume);
+    }
+
+    private void ensureMarketDataReadyForOpen(String localSymbol) {
+        if (mdApi != null && mdApi.isTradingReady(localSymbol)) {
+            return;
+        }
+        String health = mdApi == null ? "market data API is disabled" : mdApi.healthSnapshot().toString();
+        throw new IllegalStateException("opening position is blocked because market data is not ready: " + health);
     }
 
     /**

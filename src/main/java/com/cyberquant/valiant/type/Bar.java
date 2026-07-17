@@ -74,9 +74,30 @@ public class Bar {
      */
     private String tradingDay;
 
-
-
-
-
-
+    /**
+     * 创建与源 Bar 无共享可变状态的快照。
+     *
+     * @param source 源 Bar
+     * @return Bar 快照
+     */
+    public static Bar copyOf(Bar source) {
+        if (source == null) {
+            return null;
+        }
+        Bar copy = new Bar();
+        copy.symbol = source.symbol;
+        copy.exchange = source.exchange;
+        copy.time = source.time;
+        copy.open = source.open;
+        copy.high = source.high;
+        copy.low = source.low;
+        copy.close = source.close;
+        copy.volume = source.volume;
+        copy.cumulativeVolume = source.cumulativeVolume;
+        copy.openInterest = source.openInterest;
+        copy.newOpenInterest = source.newOpenInterest;
+        copy.type = source.type;
+        copy.tradingDay = source.tradingDay;
+        return copy;
+    }
 }

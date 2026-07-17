@@ -5,17 +5,21 @@ import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.utils.SymbolUtils;
 import com.cyberquant.valiant.utils.TimeUtils;
-import lombok.*;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-
-import lombok.Data;
-import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.StringUtils;
-
+import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.List;
+
+import org.apache.commons.lang3.StringUtils;
 
 /**
  * 表示实时市场数据的 Tick 数据类，基于 CTP 接口的深度行情数据。
@@ -24,8 +28,13 @@ import java.time.format.DateTimeParseException;
 @NoArgsConstructor
 @Builder
 @Data
-@Slf4j
 public class Tick {
+
+    private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.BASIC_ISO_DATE;
+
+    private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss");
+
+    private static final double CTP_INVALID_NUMBER_THRESHOLD = 1.0E100;
 
     private String tradingDay;
 
@@ -226,91 +235,226 @@ public class Tick {
 
 
     public Tick(JSONObject data) {
-        try {
+        copyFrom(from(data));
+    }
 
-            symbol = data.getString("instrumentID");
+    /**
+     * 严格解析 CTP 行情。任何必填字段或事件时间不合法时直接失败，禁止构造部分 Tick。
+     *
+     * @param data CTP 深度行情字段
+     * @return 完整 Tick
+     */
+    public static Tick from(JSONObject data) {
+        return from(data, Clock.systemDefaultZone());
+    }
 
-            String exchangeId = data.getString("exchangeID");
-            if (StringUtils.isNotBlank(exchangeId)) {
-                exchange = Exchange.valueOf(exchangeId);
-            } else {
-                exchange = Exchange.valueOf(SymbolUtils.exchangeOf(symbol));
-            }
-
-            tradingDay = data.getString("tradingDay");
-            //郑商所夜盘的tradingDay为当日日期，需要处理成标准的交易日
-            if (exchange == Exchange.CZCE) {
-                tradingDay = TimeUtils.formatDate(App.instance().tradingDay());
-            }
-
-            LocalDateTime time = null;
-            String timestamp = null;
-            try {
-                // 针对大商所 (DCE) 进行特殊处理
-                if (exchange == Exchange.DCE) {
-                    timestamp = LocalDate.now() + " " + data.getString("updateTime") + "." + data.getInteger("updateMillisec") / 100;
-                    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.S");
-                    time = LocalDateTime.parse(timestamp, formatter);
-                } else {
-                    // 正常情况下的 Tick 处理
-                    timestamp = data.getString("actionDay") + " " + data.getString("updateTime") + "." + data.getInteger("updateMillisec") / 100;
-                    DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyyMMdd HH:mm:ss.S");
-                    time = LocalDateTime.parse(timestamp, formatter);
-                }
-            } catch (DateTimeParseException e) {
-                // 异常兜底，使用当前时间戳
-                log.warn("hit date time exception fallback,data:{},error:{}", data, e.getMessage());
-                time = LocalDateTime.now();
-            }
-
-
-            this.time = time;
-
-            lastPrice = data.getDouble("lastPrice");
-            volume = data.getInteger("volume");
-            turnover = data.getDouble("turnover");
-            openInterest = data.getDouble("openInterest").intValue();
-            openPrice = data.getDouble("openPrice");
-            highPrice = data.getDouble("highestPrice");
-            lowPrice = data.getDouble("lowestPrice");
-//            tick.setClosePrice(field.getClosePrice());
-            settlementPrice = data.getDouble("settlementPrice");
-//            tick.setCurrDelta(field.getCurrDelta());
-            averagePrice = data.getDouble("averagePrice");
-            bidPrice1 = data.getDouble("bidPrice1");
-            bidPrice2 = data.getDouble("bidPrice2");
-            bidPrice3 = data.getDouble("bidPrice3");
-            bidPrice4 = data.getDouble("bidPrice4");
-            bidPrice5 = data.getDouble("bidPrice5");
-            bidVolume1 = data.getDouble("bidVolume1");
-            bidVolume2 = data.getDouble("bidVolume2");
-            bidVolume3 = data.getDouble("bidVolume3");
-            bidVolume4 = data.getDouble("bidVolume4");
-            bidVolume5 = data.getDouble("bidVolume5");
-            askPrice1 = data.getDouble("askPrice1");
-            askPrice2 = data.getDouble("askPrice2");
-            askPrice3 = data.getDouble("askPrice3");
-            askPrice4 = data.getDouble("askPrice4");
-            askPrice5 = data.getDouble("askPrice5");
-            askVolume1 = data.getDouble("askVolume1");
-            askVolume2 = data.getDouble("askVolume2");
-            askVolume3 = data.getDouble("askVolume3");
-            askVolume4 = data.getDouble("askVolume4");
-            askVolume5 = data.getDouble("askVolume5");
-            preSettlementPrice = data.getDouble("preSettlementPrice");
-            preClose = data.getDouble("preClosePrice");
-            preOpenInterest = data.getDouble("preOpenInterest").intValue();
-            limitUp = data.getDouble("upperLimitPrice");
-            limitDown = data.getDouble("lowerLimitPrice");
-//            tick.setPreDelta(field.getPreDelta());
-//            tick.setBandingUpperPrice(field.getBandingUpperPrice());
-//            tick.setBandingLowerPrice(field.getBandingLowerPrice());
-//            tick.setReserve1(field.getReserve1());
-//            tick.setReserve2(field.getReserve2());
-        } catch (Exception e) {
-            log.error("parse tick error", e);
-            log.error("parse tick error,data:{},error:{}", data, e.getMessage());
+    static Tick from(JSONObject data, Clock clock) {
+        if (data == null) {
+            throw new IllegalArgumentException("tick data must not be null");
         }
+        try {
+            Tick tick = new Tick();
+            tick.symbol = requireText(data, "instrumentID");
+            tick.exchange = parseExchange(data, tick.symbol);
+            tick.tradingDay = parseTradingDay(data, tick.exchange);
+            tick.time = parseEventTime(data, tick.exchange, clock);
+            tick.lastPrice = requireNumber(data, "lastPrice");
+            tick.volume = requireInteger(data, "volume");
+            tick.turnover = optionalNumber(data, "turnover");
+            tick.openInterest = requireInteger(data, "openInterest");
+            tick.openPrice = optionalNumber(data, "openPrice");
+            tick.highPrice = optionalNumber(data, "highestPrice");
+            tick.lowPrice = optionalNumber(data, "lowestPrice");
+            tick.settlementPrice = optionalNumber(data, "settlementPrice");
+            tick.averagePrice = optionalNumber(data, "averagePrice");
+            tick.bidPrice1 = optionalNumber(data, "bidPrice1");
+            tick.bidPrice2 = optionalNumber(data, "bidPrice2");
+            tick.bidPrice3 = optionalNumber(data, "bidPrice3");
+            tick.bidPrice4 = optionalNumber(data, "bidPrice4");
+            tick.bidPrice5 = optionalNumber(data, "bidPrice5");
+            tick.bidVolume1 = optionalNumber(data, "bidVolume1");
+            tick.bidVolume2 = optionalNumber(data, "bidVolume2");
+            tick.bidVolume3 = optionalNumber(data, "bidVolume3");
+            tick.bidVolume4 = optionalNumber(data, "bidVolume4");
+            tick.bidVolume5 = optionalNumber(data, "bidVolume5");
+            tick.askPrice1 = optionalNumber(data, "askPrice1");
+            tick.askPrice2 = optionalNumber(data, "askPrice2");
+            tick.askPrice3 = optionalNumber(data, "askPrice3");
+            tick.askPrice4 = optionalNumber(data, "askPrice4");
+            tick.askPrice5 = optionalNumber(data, "askPrice5");
+            tick.askVolume1 = optionalNumber(data, "askVolume1");
+            tick.askVolume2 = optionalNumber(data, "askVolume2");
+            tick.askVolume3 = optionalNumber(data, "askVolume3");
+            tick.askVolume4 = optionalNumber(data, "askVolume4");
+            tick.askVolume5 = optionalNumber(data, "askVolume5");
+            tick.preSettlementPrice = optionalNumber(data, "preSettlementPrice");
+            tick.preClose = optionalNumber(data, "preClosePrice");
+            tick.preOpenInterest = optionalInteger(data, "preOpenInterest");
+            tick.limitUp = optionalNumber(data, "upperLimitPrice");
+            tick.limitDown = optionalNumber(data, "lowerLimitPrice");
+            return tick;
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("invalid CTP tick: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 创建与源 Tick 无共享可变状态的快照。
+     *
+     * @param source 源 Tick
+     * @return Tick 快照
+     */
+    public static Tick copyOf(Tick source) {
+        if (source == null) {
+            return null;
+        }
+        Tick copy = new Tick(source.time, source.symbol, source.exchange, source.volume, source.lastPrice,
+            source.limitUp, source.limitDown, source.openInterest, source.averagePrice, source.settlementPrice,
+            source.preSettlementPrice, source.preOpenInterest, source.openPrice, source.highPrice, source.lowPrice,
+            source.preClose, source.turnover, source.bidPrice1, source.bidPrice2, source.bidPrice3, source.bidPrice4,
+            source.bidPrice5, source.askPrice1, source.askPrice2, source.askPrice3, source.askPrice4, source.askPrice5,
+            source.bidVolume1, source.bidVolume2, source.bidVolume3, source.bidVolume4, source.bidVolume5,
+            source.askVolume1, source.askVolume2, source.askVolume3, source.askVolume4, source.askVolume5);
+        copy.tradingDay = source.tradingDay;
+        copy.prevVolume = source.prevVolume;
+        copy.prevOpenInterest = source.prevOpenInterest;
+        return copy;
+    }
+
+    private static Exchange parseExchange(JSONObject data, String symbol) {
+        String exchangeId = data.getString("exchangeID");
+        String resolvedExchange = StringUtils.isNotBlank(exchangeId) ? exchangeId : SymbolUtils.exchangeOf(symbol);
+        return Exchange.valueOf(resolvedExchange);
+    }
+
+    private static String parseTradingDay(JSONObject data, Exchange exchange) {
+        String parsedTradingDay = requireText(data, "tradingDay");
+        LocalDate.parse(parsedTradingDay, DATE_FORMATTER);
+        App app = App.instance();
+        if (Exchange.CZCE.equals(exchange) && app != null) {
+            try {
+                LocalDateTime applicationTradingDay = app.tradingDay();
+                if (applicationTradingDay != null) {
+                    return TimeUtils.formatDate(applicationTradingDay);
+                }
+            } catch (RuntimeException ignored) {
+                // 仅在 TD 尚未初始化时使用行情自身交易日，不伪造或猜测交易日。
+            }
+        }
+        return parsedTradingDay;
+    }
+
+    private static LocalDateTime parseEventTime(JSONObject data, Exchange exchange, Clock clock) {
+        String updateTime = requireText(data, "updateTime");
+        LocalTime localTime = LocalTime.parse(updateTime, TIME_FORMATTER);
+        int updateMillisec = requireInteger(data, "updateMillisec");
+        if (updateMillisec < 0 || updateMillisec > 999) {
+            throw new DateTimeParseException("updateMillisec out of range", Integer.toString(updateMillisec), 0);
+        }
+
+        String actionDay = data.getString("actionDay");
+        LocalDate actionDate;
+        if (StringUtils.isNotBlank(actionDay)) {
+            actionDate = LocalDate.parse(actionDay, DATE_FORMATTER);
+        } else if (Exchange.DCE.equals(exchange)) {
+            actionDate = nearestReceiveDate(localTime, clock);
+        } else {
+            throw new DateTimeParseException("actionDay is blank", "", 0);
+        }
+        return LocalDateTime.of(actionDate, localTime).withNano(updateMillisec * 1_000_000);
+    }
+
+    private static LocalDate nearestReceiveDate(LocalTime updateTime, Clock clock) {
+        LocalDate today = LocalDate.now(clock);
+        LocalDateTime receivedAt = LocalDateTime.now(clock);
+        List<LocalDate> candidates = List.of(today.minusDays(1), today, today.plusDays(1));
+        return candidates.stream().min((left, right) -> {
+            Duration leftDistance = Duration.between(LocalDateTime.of(left, updateTime), receivedAt).abs();
+            Duration rightDistance = Duration.between(LocalDateTime.of(right, updateTime), receivedAt).abs();
+            return leftDistance.compareTo(rightDistance);
+        }).orElseThrow();
+    }
+
+    private static String requireText(JSONObject data, String field) {
+        String value = data.getString(field);
+        if (StringUtils.isBlank(value)) {
+            throw new IllegalArgumentException(field + " is blank");
+        }
+        return value;
+    }
+
+    private static int requireInteger(JSONObject data, String field) {
+        Number value = data.getObject(field, Number.class);
+        if (value == null) {
+            throw new IllegalArgumentException(field + " is missing");
+        }
+        return value.intValue();
+    }
+
+    private static int optionalInteger(JSONObject data, String field) {
+        Number value = data.getObject(field, Number.class);
+        return value == null ? 0 : value.intValue();
+    }
+
+    private static double requireNumber(JSONObject data, String field) {
+        Number value = data.getObject(field, Number.class);
+        if (value == null || !Double.isFinite(value.doubleValue())) {
+            throw new IllegalArgumentException(field + " is missing or non-finite");
+        }
+        return value.doubleValue();
+    }
+
+    private static double optionalNumber(JSONObject data, String field) {
+        Number value = data.getObject(field, Number.class);
+        if (value == null || !Double.isFinite(value.doubleValue())
+            || Math.abs(value.doubleValue()) >= CTP_INVALID_NUMBER_THRESHOLD) {
+            return 0D;
+        }
+        return value.doubleValue();
+    }
+
+    private void copyFrom(Tick source) {
+        Tick copy = copyOf(source);
+        tradingDay = copy.tradingDay;
+        time = copy.time;
+        symbol = copy.symbol;
+        exchange = copy.exchange;
+        volume = copy.volume;
+        prevVolume = copy.prevVolume;
+        prevOpenInterest = copy.prevOpenInterest;
+        lastPrice = copy.lastPrice;
+        limitUp = copy.limitUp;
+        limitDown = copy.limitDown;
+        openInterest = copy.openInterest;
+        averagePrice = copy.averagePrice;
+        settlementPrice = copy.settlementPrice;
+        preSettlementPrice = copy.preSettlementPrice;
+        preOpenInterest = copy.preOpenInterest;
+        openPrice = copy.openPrice;
+        highPrice = copy.highPrice;
+        lowPrice = copy.lowPrice;
+        preClose = copy.preClose;
+        turnover = copy.turnover;
+        bidPrice1 = copy.bidPrice1;
+        bidPrice2 = copy.bidPrice2;
+        bidPrice3 = copy.bidPrice3;
+        bidPrice4 = copy.bidPrice4;
+        bidPrice5 = copy.bidPrice5;
+        askPrice1 = copy.askPrice1;
+        askPrice2 = copy.askPrice2;
+        askPrice3 = copy.askPrice3;
+        askPrice4 = copy.askPrice4;
+        askPrice5 = copy.askPrice5;
+        bidVolume1 = copy.bidVolume1;
+        bidVolume2 = copy.bidVolume2;
+        bidVolume3 = copy.bidVolume3;
+        bidVolume4 = copy.bidVolume4;
+        bidVolume5 = copy.bidVolume5;
+        askVolume1 = copy.askVolume1;
+        askVolume2 = copy.askVolume2;
+        askVolume3 = copy.askVolume3;
+        askVolume4 = copy.askVolume4;
+        askVolume5 = copy.askVolume5;
     }
 
 
