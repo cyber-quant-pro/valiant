@@ -77,9 +77,9 @@ public class Constants {
     static {
         STATUS_TYPE_MAP.put(THOST_FTDC_OST_AllTraded,Status.TRADED);
         STATUS_TYPE_MAP.put(THOST_FTDC_OST_PartTradedQueueing,Status.PART_TRADED);
-        STATUS_TYPE_MAP.put(THOST_FTDC_OST_PartTradedNotQueueing,Status.PART_TRADED);
+        STATUS_TYPE_MAP.put(THOST_FTDC_OST_PartTradedNotQueueing,Status.PART_TRADED_NOT_QUEUEING);
         STATUS_TYPE_MAP.put(THOST_FTDC_OST_NoTradeQueueing,Status.NO_TRADE);
-        STATUS_TYPE_MAP.put(THOST_FTDC_OST_NoTradeNotQueueing,Status.NO_TRADE);
+        STATUS_TYPE_MAP.put(THOST_FTDC_OST_NoTradeNotQueueing,Status.NO_TRADE_NOT_QUEUEING);
         STATUS_TYPE_MAP.put(THOST_FTDC_OST_Canceled,Status.CANCELED);
     }
 

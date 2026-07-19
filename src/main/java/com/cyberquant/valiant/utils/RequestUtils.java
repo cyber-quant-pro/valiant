@@ -18,7 +18,7 @@ import java.util.function.Function;
 @Slf4j
 public class RequestUtils {
 
-    private static final long REQUEST_TIMEOUT_SECONDS = 5;
+    private static final long DEFAULT_REQUEST_TIMEOUT_SECONDS = 15;
 
     private static final AtomicInteger REQUEST_ID = new AtomicInteger(
             ThreadLocalRandom.current().nextInt(1, 1_000_000_000));
@@ -35,12 +35,12 @@ public class RequestUtils {
 
     @SneakyThrows
     public static void justDo(CompletableFuture<?> future) {
-        future.orTimeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS).get();
+        future.orTimeout(requestTimeoutSeconds(), TimeUnit.SECONDS).get();
     }
 
     @SneakyThrows
     public static String justDoCall(CompletableFuture<String> future) {
-        return future.orTimeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS).get();
+        return future.orTimeout(requestTimeoutSeconds(), TimeUnit.SECONDS).get();
     }
 
     public static CompletableFuture<String> call(CTPRequest request, int requestId) {
@@ -58,7 +58,7 @@ public class RequestUtils {
         if (previous != null) {
             throw new IllegalStateException("request id already pending: " + requestId);
         }
-        pendingRequest.future().orTimeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        pendingRequest.future().orTimeout(requestTimeoutSeconds(), TimeUnit.SECONDS);
         pendingRequest.future().whenComplete((result, throwable) ->
                 PENDING_REQUESTS.remove(requestId, pendingRequest));
 
@@ -79,12 +79,34 @@ public class RequestUtils {
         return pendingRequest.future();
     }
 
+    private static long requestTimeoutSeconds() {
+        String configured = System.getProperty("valiant.ctp.request.timeoutSeconds");
+        if (configured == null || configured.isBlank()) {
+            configured = System.getenv("VALIANT_CTP_REQUEST_TIMEOUT_SECONDS");
+        }
+        if (configured == null || configured.isBlank()) {
+            return DEFAULT_REQUEST_TIMEOUT_SECONDS;
+        }
+        try {
+            return Math.max(1L, Long.parseLong(configured));
+        } catch (NumberFormatException ignored) {
+            log.warn("invalid CTP request timeout '{}'; using {} seconds", configured,
+                    DEFAULT_REQUEST_TIMEOUT_SECONDS);
+            return DEFAULT_REQUEST_TIMEOUT_SECONDS;
+        }
+    }
+
     public static <T> void handleResponse(T data, CThostFtdcRspInfoField responseInfo, int requestId, boolean isLast) {
         if (!handleResponseIfPending(data, responseInfo, requestId, isLast)) {
             String dataType = data == null ? "null" : data.getClass().getSimpleName();
             int errorId = responseInfo == null ? 0 : responseInfo.getErrorID();
-            log.warn("event={} ctpRequestId={} dataType={} errorId={}", LogEvents.CTP_RESPONSE_ORPHAN, requestId,
-                dataType, errorId);
+            if (errorId != 0) {
+                log.error("event={} ctpRequestId={} dataType={} errorId={} errorMsg={}",
+                    LogEvents.CTP_RESPONSE_ORPHAN, requestId, dataType, errorId, responseInfo.getErrorMsg());
+            } else {
+                log.warn("event={} ctpRequestId={} dataType={} errorId={}", LogEvents.CTP_RESPONSE_ORPHAN,
+                    requestId, dataType, errorId);
+            }
         }
     }
 
@@ -95,6 +117,8 @@ public class RequestUtils {
             return false;
         }
         if (responseInfo != null && responseInfo.getErrorID() != 0) {
+            log.error("event={} ctpRequestId={} errorId={} errorMsg={}", LogEvents.CTP_RESPONSE_ERROR,
+                requestId, responseInfo.getErrorID(), responseInfo.getErrorMsg());
             completeExceptionallyIfPending(requestId, new RuntimeException(responseInfo.getErrorMsg()));
         } else {
             pendingRequest.handle(data, isLast);

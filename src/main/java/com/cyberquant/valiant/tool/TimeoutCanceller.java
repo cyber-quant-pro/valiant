@@ -1,6 +1,5 @@
 package com.cyberquant.valiant.tool;
 
-
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.gallant.ctp4jConstants;
@@ -12,87 +11,131 @@ import com.cyberquant.valiant.type.Order;
 import com.cyberquant.valiant.type.Status;
 import com.cyberquant.valiant.utils.PostUtils;
 import com.cyberquant.valiant.utils.SymbolUtils;
-import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 
-import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-/**
- * 报单后超时未成交则自动取消
- */
+/** Continuously supervises and cancels orders that remain active beyond the configured timeout. */
 @Slf4j
 public class TimeoutCanceller implements LifeCycle {
 
-    /**
-     * 超时时间，单位秒
-     */
+    private static final int RETRY_SECONDS = 2;
+
     private final int timeout;
-
-
     private ScheduledExecutorService scheduler;
-    private  Set<String> cancelPool;
-
+    private Set<String> cancelPool;
+    private Set<String> notifiedPool;
 
     public TimeoutCanceller(int timeout) {
+        if (timeout <= 0) {
+            throw new IllegalArgumentException("timeout must be positive");
+        }
         this.timeout = timeout;
     }
 
     @Override
     public void init() {
-        scheduler = Executors.newScheduledThreadPool(1);
+        scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "valiant-timeout-canceller");
+            thread.setDaemon(true);
+            return thread;
+        });
         cancelPool = Sets.newConcurrentHashSet();
+        notifiedPool = Sets.newConcurrentHashSet();
         log.info("TimeoutCanceller init success");
     }
 
     @Override
     public void destroy() {
-        scheduler.shutdown();
-        cancelPool.clear();
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+        }
+        if (cancelPool != null) {
+            cancelPool.clear();
+        }
+        if (notifiedPool != null) {
+            notifiedPool.clear();
+        }
         log.info("TimeoutCanceller destroy success");
     }
 
-
     public void watch(String rawOrder) {
-
-        //报单已提交的状态下，orderId为null，需要兼容一下
-        JSONObject orderObj = JSON.parseObject(rawOrder);
-        String orderId = orderObj.getString("orderSysID");
-        String instrumentID = orderObj.getString("instrumentID");
-        String exchangeID = orderObj.getString("exchangeID");
-        String localSymbol = SymbolUtils.localSymbol(instrumentID,exchangeID);
-
+        JSONObject order = JSON.parseObject(rawOrder);
+        String orderId = order.getString("orderSysID");
+        String instrumentId = order.getString("instrumentID");
+        String exchangeId = order.getString("exchangeID");
+        String localSymbol = SymbolUtils.localSymbol(instrumentId, exchangeId);
         if (StringUtils.isBlank(orderId) || StringUtils.isBlank(localSymbol)) {
             return;
         }
-
-        String key = orderId + "-" + localSymbol;
+        String key = orderId + '-' + localSymbol;
         if (cancelPool.add(key)) {
-
-            scheduler.schedule(() -> {
-
-                Order order = App.instance().action().queryOrder(orderId);
-                Status status = order.getStatus();
-                List<Status> canCancelStatus = Lists.newArrayList(Status.NO_TRADE, Status.PART_TRADED);
-                if (canCancelStatus.contains(status)) {
-                    App.instance().action().cancel(orderId, localSymbol);
-                    log.info("order cancel success. orderId:{}, localSymbol:{}", orderId, localSymbol);
-                    Direction direction = Objects.equals(orderObj.getString("direction"), String.valueOf(ctp4jConstants.THOST_FTDC_D_Buy)) ? Direction.BUY : Direction.SELL;
-                    int volume = orderObj.getIntValue("volumeTotalOriginal");
-                    Offset offset = Objects.equals(orderObj.getString("combOffsetFlag"), String.valueOf(ctp4jConstants.THOST_FTDC_OF_Open)) ? Offset.OPEN : Offset.CLOSE;
-                    PostUtils.orderFail(localSymbol, offset, direction, volume, "超时未成交");
-                }
-            }, timeout, TimeUnit.SECONDS);
-        } else {
-            log.debug("cancel pool contains key:{}", key);
+            scheduleCheck(key, orderId, localSymbol, order, timeout);
         }
     }
 
+    private void scheduleCheck(String key, String orderId, String localSymbol, JSONObject originalOrder,
+                               int delaySeconds) {
+        ScheduledExecutorService current = scheduler;
+        if (current == null || current.isShutdown()) {
+            return;
+        }
+        try {
+            current.schedule(() -> checkAndCancel(key, orderId, localSymbol, originalOrder),
+                delaySeconds, TimeUnit.SECONDS);
+        } catch (RejectedExecutionException ignored) {
+            log.debug("timeout cancellation retry skipped during shutdown,orderId={}", orderId);
+        }
+    }
 
+    private void checkAndCancel(String key, String orderId, String localSymbol, JSONObject originalOrder) {
+        try {
+            Order order = App.instance().action().queryOrder(orderId);
+            if (order == null) {
+                log.error("timed-out order cannot be found; will retry,orderId={},localSymbol={}",
+                    orderId, localSymbol);
+                scheduleCheck(key, orderId, localSymbol, originalOrder, RETRY_SECONDS);
+                return;
+            }
+            if (order.getStatus() == null || !order.getStatus().isQueueing()) {
+                cancelPool.remove(key);
+                notifiedPool.remove(key);
+                return;
+            }
+            notifyTimeoutOnce(key, localSymbol, originalOrder);
+            App.instance().action().submitCancel(orderId, localSymbol).whenComplete((ignored, failure) -> {
+                if (failure == null) {
+                    log.warn("timed-out order cancellation accepted; waiting for final status,orderId={},symbol={}",
+                        orderId, localSymbol);
+                } else {
+                    log.error("timed-out order cancellation rejected; will retry,orderId={},symbol={}",
+                        orderId, localSymbol, failure);
+                }
+                scheduleCheck(key, orderId, localSymbol, originalOrder, RETRY_SECONDS);
+            });
+        } catch (RuntimeException e) {
+            log.error("timed-out order supervision failed; will retry,orderId={},symbol={}",
+                orderId, localSymbol, e);
+            scheduleCheck(key, orderId, localSymbol, originalOrder, RETRY_SECONDS);
+        }
+    }
+
+    private void notifyTimeoutOnce(String key, String localSymbol, JSONObject order) {
+        if (!notifiedPool.add(key)) {
+            return;
+        }
+        Direction direction = Objects.equals(order.getString("direction"),
+            String.valueOf(ctp4jConstants.THOST_FTDC_D_Buy)) ? Direction.BUY : Direction.SELL;
+        Offset offset = Objects.equals(order.getString("combOffsetFlag"),
+            String.valueOf(ctp4jConstants.THOST_FTDC_OF_Open)) ? Offset.OPEN : Offset.CLOSE;
+        PostUtils.orderFail(localSymbol, offset, direction, order.getIntValue("volumeTotalOriginal"),
+            "订单超时未成交，正在持续撤单");
+    }
 }

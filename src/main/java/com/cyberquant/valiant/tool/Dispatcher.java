@@ -10,6 +10,8 @@ import com.cyberquant.valiant.type.Bar;
 import com.cyberquant.valiant.type.BarType;
 import com.cyberquant.valiant.type.Contract;
 import com.cyberquant.valiant.type.Tick;
+import com.cyberquant.valiant.type.Order;
+import com.cyberquant.valiant.type.Trade;
 import com.cyberquant.valiant.utils.ContractUtils;
 import com.cyberquant.valiant.utils.TimeUtils;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
@@ -211,6 +213,36 @@ public class Dispatcher implements LifeCycle {
      */
     public void dispatch(Tick tick) {
         dispatchIfAccepted(tick);
+    }
+
+    /** Deliver an order update through the same per-strategy FIFO used by market data. */
+    public void dispatch(Order order) {
+        Objects.requireNonNull(order, "order");
+        publishStrategyEvent(strategy -> strategy.onOrder(Order.copyOf(order)), "onOrder");
+    }
+
+    /** Deliver a fill through the same per-strategy FIFO used by market data. */
+    public void dispatch(Trade trade) {
+        Objects.requireNonNull(trade, "trade");
+        publishStrategyEvent(strategy -> strategy.onTrade(Trade.copyOf(trade)), "onTrade");
+    }
+
+    private void publishStrategyEvent(java.util.function.Consumer<Strategy> callback, String callbackName) {
+        List<SerialExecutor> mailboxes = reserveStrategyMailboxes();
+        for (int i = 0; i < strategyList.size(); i++) {
+            Strategy strategy = strategyList.get(i);
+            SerialExecutor mailbox = mailboxes.get(i);
+            mailbox.executeReserved(() -> {
+                try {
+                    callback.accept(strategy);
+                } catch (Throwable throwable) {
+                    strategyErrorCount.incrementAndGet();
+                    failStrategyCallback("strategy " + callbackName + " callback failed");
+                    log.error("strategy {} failed, strategy={}", callbackName, strategy.getClass().getName(),
+                        throwable);
+                }
+            });
+        }
     }
 
     /**

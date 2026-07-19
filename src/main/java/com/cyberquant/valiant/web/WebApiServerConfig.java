@@ -16,8 +16,8 @@ public record WebApiServerConfig(InetAddress bindAddress, int firstPort, int por
                                  int queueCapacity, String threadNamePrefix) {
 
     public WebApiServerConfig {
-        if (bindAddress == null || !bindAddress.isLoopbackAddress()) {
-            throw new IllegalArgumentException("Web API must bind to a loopback address");
+        if (bindAddress == null) {
+            throw new IllegalArgumentException("bindAddress is required");
         }
         if (firstPort < 0 || firstPort > 65_535) {
             throw new IllegalArgumentException("port must be between 0 and 65535");
@@ -43,6 +43,20 @@ public record WebApiServerConfig(InetAddress bindAddress, int firstPort, int por
      */
     public static WebApiServerConfig trading() {
         return new WebApiServerConfig(InetAddress.getLoopbackAddress(), 8_889, 10, 3, 100, "trading-web-api");
+    }
+
+    /** Creates the trading API on an explicitly configured loopback port. */
+    public static WebApiServerConfig trading(int port) {
+        return fixed(port, 3, 100, "trading-web-api");
+    }
+
+    /** Creates the trading API on an explicitly configured address and port. */
+    public static WebApiServerConfig trading(int port, String bindAddress) {
+        try {
+            return new WebApiServerConfig(InetAddress.getByName(bindAddress), port, 1, 3, 100, "trading-web-api");
+        } catch (java.net.UnknownHostException e) {
+            throw new IllegalArgumentException("invalid trading Web API bind address: " + bindAddress, e);
+        }
     }
 
     /**

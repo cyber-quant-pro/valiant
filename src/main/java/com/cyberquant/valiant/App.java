@@ -64,6 +64,9 @@ public class App implements LifeCycle{
 
     private volatile boolean stopped;
 
+    private volatile String strategyReportedError;
+    private volatile boolean tradingHealthError;
+
     private final JSONObject config;
 
     private final ConfigStore configStore;
@@ -105,12 +108,13 @@ public class App implements LifeCycle{
             ? ConfigSchemaProvider.objectSchema() : configSchemaProvider;
         this.configBootstrapError = configBootstrapError;
         this.autoScheduler = new AutoScheduler(this);
-        String instanceId = name;
-        LoggingContext.initialize(name, instanceId);
+        String applicationId = configuredIdentity("valiant.application.id", "VALIANT_APPLICATION_ID", name);
+        String instanceId = configuredIdentity("valiant.instance.id", "VALIANT_INSTANCE_ID", name);
+        LoggingContext.initialize(applicationId, instanceId);
         String applicationVersion = setting("valiant.application.version", "VALIANT_APPLICATION_VERSION");
         String valiantVersion = Optional.ofNullable(App.class.getPackage().getImplementationVersion())
             .orElse("unknown");
-        this.applicationDescriptor = new ApplicationDescriptor(name, instanceId, applicationVersion,
+        this.applicationDescriptor = new ApplicationDescriptor(applicationId, instanceId, applicationVersion,
             valiantVersion, 1, "1", List.of("metadata", "health", "config.read", "config.validate",
             "config.write", "config.revisions", "config.rollback", "logs.files", "logs.tail", "logs.download",
             "logs.stream"));
@@ -167,7 +171,8 @@ public class App implements LifeCycle{
         if (StringUtils.isBlank(name)) {
             throw new IllegalArgumentException("app name is null");
         }
-        ConfigStore store = ConfigStore.forApplication(name, validator);
+        ConfigStore store = ConfigStore.forApplication(
+            configuredIdentity("valiant.instance.id", "VALIANT_INSTANCE_ID", name), validator);
         JSONObject loadedConfig = new JSONObject();
         String loadedVersion = "unknown";
         String storedVersion = "unknown";
@@ -224,7 +229,12 @@ public class App implements LifeCycle{
             return tradingDay;
         }
         TdApi currentTdApi = tdApi;
-        return currentTdApi == null ? null : TimeUtils.parseDate(currentTdApi.getTradingDay());
+        if (currentTdApi != null) {
+            return TimeUtils.parseDate(currentTdApi.getTradingDay());
+        }
+        MdApi currentMdApi = mdApi;
+        String marketDataTradingDay = currentMdApi == null ? null : currentMdApi.getTradingDay();
+        return StringUtils.isBlank(marketDataTradingDay) ? null : TimeUtils.parseDate(marketDataTradingDay);
     }
 
     public void addStrategy(Strategy strategy) {
@@ -260,6 +270,18 @@ public class App implements LifeCycle{
     public RuntimeHealthSnapshot runtimeHealth() {
         refreshHealthFromMarketData();
         return runtimeHealthService.snapshot();
+    }
+
+    /** Surface a strategy-owned fail-safe halt to the management health endpoint. */
+    public void reportStrategyError(String reason) {
+        String message = StringUtils.isBlank(reason) ? "strategy entered fail-safe mode" : reason;
+        strategyReportedError = message;
+        runtimeHealthService.transition(StrategyStatus.ERROR, LifecycleStatus.ACTIVE, marketDataStatus(), message);
+    }
+
+    /** Clear a previously reported strategy error after the strategy has explicitly recovered. */
+    public void clearStrategyError() {
+        strategyReportedError = null;
     }
 
     /**
@@ -334,6 +356,9 @@ public class App implements LifeCycle{
             if (mdApi != null) {
                 try {
                     mdApi.startDispatch();
+                    if (tdApi != null) {
+                        tdApi.activateStrategyDispatch();
+                    }
                 } catch (RuntimeException e) {
                     markRuntimeError(e);
                     destroy();
@@ -365,7 +390,15 @@ public class App implements LifeCycle{
             throw error;
         }
         this.init = true;
-        runtimeHealthService.transition(StrategyStatus.READY, LifecycleStatus.ACTIVE, marketDataStatus(), "healthy");
+        tradingHealthError = false;
+        String reportedError = strategyReportedError;
+        if (reportedError == null) {
+            runtimeHealthService.transition(StrategyStatus.READY, LifecycleStatus.ACTIVE, marketDataStatus(),
+                "healthy");
+        } else {
+            runtimeHealthService.transition(StrategyStatus.ERROR, LifecycleStatus.ACTIVE, marketDataStatus(),
+                reportedError);
+        }
 
         log.info("event={} appName={} lifecycle=ACTIVE", LogEvents.APP_READY, name);
         AuditLog.info(LogEvents.APP_READY, "appName={}", name);
@@ -415,6 +448,7 @@ public class App implements LifeCycle{
             log.error("ctp init error", e);
             markRuntimeError(e);
             destroy();
+            throw new IllegalStateException("ctp initialization failed", e);
         }
     }
 
@@ -427,6 +461,7 @@ public class App implements LifeCycle{
             log.error("strategy init error", e);
             markRuntimeError(e);
             destroy();
+            throw new IllegalStateException("strategy initialization failed", e);
         }
 
     }
@@ -464,12 +499,19 @@ public class App implements LifeCycle{
     private void initTradingWebApi() {
         try {
             TradingWebApi api = new TradingWebApi(this, config.getString("webAuthToken"));
-            this.tradingWebApiServer = new WebApiServer(api, WebApiServerConfig.trading());
+            Integer port = config.getInteger("webServerPort");
+            String bindAddress = config.getString("webServerBindAddress");
+            WebApiServerConfig serverConfig = port == null && (bindAddress == null || bindAddress.isBlank())
+                ? WebApiServerConfig.trading()
+                : WebApiServerConfig.trading(port == null ? 8_889 : port,
+                    bindAddress == null || bindAddress.isBlank() ? "127.0.0.1" : bindAddress);
+            this.tradingWebApiServer = new WebApiServer(api, serverConfig);
             tradingWebApiServer.init();
         } catch (Exception e) {
             log.error("TradingWebApi init error", e);
             markRuntimeError(e);
             destroy();
+            throw new IllegalStateException("trading web API initialization failed", e);
         }
 
     }
@@ -518,11 +560,36 @@ public class App implements LifeCycle{
         MdApi currentMdApi = mdApi;
         if (currentMdApi == null) {
             runtimeHealthService.refreshActiveMarketData(MarketDataStatus.UNKNOWN, "market data is disabled");
+        } else {
+            MdApi.MarketDataHealth marketDataHealth = currentMdApi.healthSnapshot();
+            runtimeHealthService.refreshActiveMarketData(marketDataStatus(marketDataHealth.state()),
+                marketDataHealth.reason());
+        }
+        refreshHealthFromTradingApi();
+    }
+
+    private void refreshHealthFromTradingApi() {
+        TdApi currentTdApi = tdApi;
+        RuntimeHealthSnapshot current = runtimeHealthService.snapshot();
+        if (currentTdApi == null || current.lifecycleStatus() != LifecycleStatus.ACTIVE) {
             return;
         }
-        MdApi.MarketDataHealth marketDataHealth = currentMdApi.healthSnapshot();
-        runtimeHealthService.refreshActiveMarketData(marketDataStatus(marketDataHealth.state()),
-            marketDataHealth.reason());
+        TdApi.TradingHealthSnapshot tradingHealth = currentTdApi.healthSnapshot();
+        if (!tradingHealth.ready()) {
+            tradingHealthError = true;
+            if (strategyReportedError == null) {
+                runtimeHealthService.transition(StrategyStatus.ERROR, LifecycleStatus.ACTIVE,
+                    current.marketDataStatus(), "trading API is not ready: " + tradingHealth.reason());
+            }
+            return;
+        }
+        if (tradingHealthError) {
+            tradingHealthError = false;
+            if (strategyReportedError == null) {
+                runtimeHealthService.transition(StrategyStatus.READY, LifecycleStatus.ACTIVE,
+                    current.marketDataStatus(), "healthy");
+            }
+        }
     }
 
     private MarketDataStatus marketDataStatus() {
@@ -550,6 +617,10 @@ public class App implements LifeCycle{
         }
         String environment = System.getenv(environmentName);
         return StringUtils.isBlank(environment) ? null : environment;
+    }
+
+    private static String configuredIdentity(String propertyName, String environmentName, String fallback) {
+        return Optional.ofNullable(setting(propertyName, environmentName)).orElse(fallback);
     }
 
 
@@ -667,7 +738,9 @@ public class App implements LifeCycle{
         if (!lifecycleStarted) {
             return;
         }
-        boolean preserveError = runtimeHealthService.snapshot().lifecycleStatus() == LifecycleStatus.ERROR;
+        RuntimeHealthSnapshot healthBeforeDestroy = runtimeHealthService.snapshot();
+        boolean preserveError = healthBeforeDestroy.lifecycleStatus() == LifecycleStatus.ERROR
+            || healthBeforeDestroy.strategyStatus() == StrategyStatus.ERROR;
         if (!preserveError) {
             runtimeHealthService.transition(StrategyStatus.NOT_READY, LifecycleStatus.DESTROYING,
                 marketDataStatus(), "destroying trading session");

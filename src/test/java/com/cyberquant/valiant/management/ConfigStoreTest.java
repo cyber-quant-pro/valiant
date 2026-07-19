@@ -12,6 +12,7 @@ import com.cyberquant.valiant.management.ConfigStore.ConfigValidationException;
 import com.cyberquant.valiant.management.ConfigStore.ConfigVersionConflictException;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.Assume;
 import org.junit.rules.TemporaryFolder;
 
 import java.net.URL;
@@ -171,7 +172,11 @@ public class ConfigStoreTest {
         Path root = temporaryFolder.newFolder("symlink-root").toPath();
         Path instance = Files.createDirectories(root.resolve("instance"));
         Path outside = temporaryFolder.newFolder("outside").toPath();
-        Files.createSymbolicLink(instance.resolve("sar"), outside);
+        try {
+            Files.createSymbolicLink(instance.resolve("sar"), outside);
+        } catch (java.nio.file.FileSystemException e) {
+            Assume.assumeNoException("symbolic-link privilege is unavailable", e);
+        }
         ConfigStore store = new ConfigStore(root, "sar", ConfigValidator.acceptingAll());
 
         assertThrows(ConfigStoreException.class, () -> store.initializeIfMissing(template("{\"value\":1}")));

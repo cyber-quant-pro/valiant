@@ -17,6 +17,7 @@ public final class LogEvents {
     public static final String CTP_LOGIN_SUCCEEDED = "ctp.login.succeeded";
     public static final String CTP_CALLBACK = "ctp.callback";
     public static final String CTP_CALLBACK_ERROR = "ctp.callback.error";
+    public static final String CTP_RESPONSE_ERROR = "ctp.response.error";
     public static final String CTP_RESPONSE_ORPHAN = "ctp.response.orphan";
     public static final String ORDER_SUBMIT_ACCEPTED = "order.submit.accepted";
     public static final String ORDER_CANCEL_ACCEPTED = "order.cancel.accepted";

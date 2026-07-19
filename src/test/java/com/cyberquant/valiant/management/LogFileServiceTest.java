@@ -5,6 +5,7 @@ import static org.junit.Assert.assertThrows;
 
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.Assume;
 import org.junit.rules.TemporaryFolder;
 
 import java.nio.file.Files;
@@ -44,7 +45,11 @@ public class LogFileServiceTest {
             () -> service.tail("application.2026-07-17.0.log.gz", 10));
 
         Path link = directory.resolve("linked.log");
-        Files.createSymbolicLink(link, outside);
+        try {
+            Files.createSymbolicLink(link, outside);
+        } catch (java.nio.file.FileSystemException e) {
+            Assume.assumeNoException("symbolic-link privilege is unavailable", e);
+        }
         assertThrows(LogFileService.LogFileException.class, () -> service.open("linked.log"));
     }
 }

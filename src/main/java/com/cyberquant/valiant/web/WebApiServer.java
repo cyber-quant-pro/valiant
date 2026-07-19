@@ -70,7 +70,7 @@ public final class WebApiServer implements LifeCycle {
             try {
                 api.onServerStopping();
             } catch (RuntimeException e) {
-                log.warn("{} API cleanup failed: type={}", config.threadNamePrefix(),
+                log.error("{} API cleanup failed: type={}", config.threadNamePrefix(),
                     e.getClass().getSimpleName(), e);
             }
             currentServer.stop(0);

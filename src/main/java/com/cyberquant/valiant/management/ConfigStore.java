@@ -593,6 +593,10 @@ public final class ConfigStore {
     }
 
     private static void forceDirectory(Path directory) throws IOException {
+        if (!Files.getFileStore(directory).supportsFileAttributeView("posix")) {
+            // Windows does not allow opening a directory as a FileChannel. The file itself is still forced.
+            return;
+        }
         try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
             channel.force(true);
         }

@@ -100,7 +100,9 @@ public final class LogFileService {
         try {
             directory = Files.newDirectoryStream(logDirectory);
             if (!(directory instanceof SecureDirectoryStream<Path> secureDirectory)) {
-                throw new LogFileException("secure directory access is unavailable", null);
+                directory.close();
+                directory = null;
+                return openWithVerifiedHandle(fileName);
             }
             Path relativeName = Path.of(fileName);
             BasicFileAttributeView attributeView = secureDirectory.getFileAttributeView(relativeName,
@@ -111,7 +113,7 @@ public final class LogFileService {
             }
             channel = secureDirectory.newByteChannel(relativeName,
                 java.util.Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS));
-            return new OpenedLogFile(fileName, secureDirectory, channel, attributes.fileKey());
+            return new OpenedLogFile(fileName, secureDirectory, channel, identity(attributes));
         } catch (java.nio.file.NoSuchFileException e) {
             closeQuietly(channel, directory);
             throw new LogFileNotFoundException(fileName);
@@ -125,6 +127,41 @@ public final class LogFileService {
     }
 
     /**
+     * Windows does not expose {@link SecureDirectoryStream}. Verify the candidate before and after opening and keep
+     * the opened handle, so a later rename or rollover cannot redirect an existing download/tail operation.
+     */
+    private OpenedLogFile openWithVerifiedHandle(String fileName) throws IOException {
+        Path candidate = logDirectory.resolve(fileName).normalize();
+        if (!Objects.equals(candidate.getParent(), logDirectory)) {
+            throw new IllegalArgumentException("invalid log file name");
+        }
+        BasicFileAttributes before = Files.readAttributes(candidate, BasicFileAttributes.class,
+            LinkOption.NOFOLLOW_LINKS);
+        if (!before.isRegularFile() || Files.isSymbolicLink(candidate)) {
+            throw new LogFileNotFoundException(fileName);
+        }
+        SeekableByteChannel channel = null;
+        try {
+            channel = Files.newByteChannel(candidate, java.util.Set.of(StandardOpenOption.READ,
+                LinkOption.NOFOLLOW_LINKS));
+            BasicFileAttributes after = Files.readAttributes(candidate, BasicFileAttributes.class,
+                LinkOption.NOFOLLOW_LINKS);
+            if (!after.isRegularFile() || Files.isSymbolicLink(candidate)
+                || !Objects.equals(identity(before), identity(after))) {
+                throw new LogFileException("log file changed while it was being opened", null);
+            }
+            return new OpenedLogFile(fileName, null, channel, identity(after));
+        } catch (IOException | RuntimeException e) {
+            closeQuietly(channel, null);
+            throw e;
+        }
+    }
+
+    private static Object identity(BasicFileAttributes attributes) {
+        return attributes.fileKey() == null ? attributes.creationTime() : attributes.fileKey();
+    }
+
+    /**
      * 判断已打开文件是否仍是当前文件名指向的文件，用于识别日志轮转。
      *
      * @param file 已打开文件
@@ -133,9 +170,11 @@ public final class LogFileService {
     public boolean isCurrent(OpenedLogFile file) {
         Objects.requireNonNull(file, "file");
         try (OpenedLogFile current = open(file.fileName())) {
-            return Objects.equals(file.fileKey(), current.fileKey());
+            return Objects.equals(file.fileKey(), current.fileKey()) && file.size() == current.size();
         } catch (LogFileNotFoundException e) {
             return false;
+        } catch (IOException e) {
+            throw new LogFileException("failed to compare current log file", e);
         }
     }
 
@@ -269,7 +308,9 @@ public final class LogFileService {
                 failure = e;
             }
             try {
-                directory.close();
+                if (directory != null) {
+                    directory.close();
+                }
             } catch (IOException e) {
                 if (failure == null) {
                     failure = e;

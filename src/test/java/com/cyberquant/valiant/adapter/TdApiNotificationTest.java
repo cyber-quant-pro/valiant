@@ -5,7 +5,12 @@ import com.cyberquant.gallant.CThostFtdcInputOrderField;
 import com.cyberquant.gallant.CThostFtdcRspInfoField;
 import com.cyberquant.valiant.App;
 import com.sun.net.httpserver.HttpServer;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -18,6 +23,8 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class TdApiNotificationTest {
@@ -27,11 +34,30 @@ public class TdApiNotificationTest {
     private static final int REQUEST_ID = 1001;
 
     @Test
+    public void tradingIsFailClosedBeforeReadyAndAfterDisconnect() throws Exception {
+        JSONObject config = new JSONObject();
+        config.put("connectInfo", new JSONObject());
+        TdApi tdApi = new TdApi(App.useConfig("td-health-test", config));
+        try {
+            assertFalse(tdApi.isTradingReady());
+            invokeCallback(tdApi, "OnFrontDisconnected", new Class<?>[] {int.class}, 0x1001);
+            assertEquals(TdApi.TradingState.DISCONNECTED, tdApi.healthSnapshot().state());
+            assertFalse(tdApi.healthSnapshot().ready());
+        } finally {
+            tdApi.destroy();
+        }
+    }
+
+    @Test
     public void slowWebhookDoesNotBlockCtpCallbackSubmission() throws Exception {
         CountDownLatch requestStarted = new CountDownLatch(1);
         CountDownLatch releaseResponse = new CountDownLatch(1);
         HttpServer server = createSlowServer(requestStarted, releaseResponse);
         TdApi tdApi = createTdApi(server);
+        Logger logger = (Logger) LoggerFactory.getLogger(TdApi.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
         CThostFtdcInputOrderField inputOrder = inputOrder();
         CThostFtdcRspInfoField responseInfo = responseInfo();
         registerPendingOrder(tdApi);
@@ -49,9 +75,16 @@ public class TdApiNotificationTest {
             callbackTask.get(2, TimeUnit.SECONDS);
             tdApi.destroy();
             server.stop(0);
+            logger.detachAppender(appender);
+            appender.stop();
         }
 
         assertTrue(orderNotificationExecutor(tdApi).isTerminated());
+        assertTrue("CTP order-insert rejections must be logged as errors", appender.list.stream()
+            .anyMatch(event -> event.getLevel() == Level.ERROR
+                && event.getFormattedMessage().contains("callback=OnErrRtnOrderInsert")
+                && event.getFormattedMessage().contains("errorId=1")
+                && event.getFormattedMessage().contains("errorMsg=rejected")));
     }
 
     private static CThostFtdcInputOrderField inputOrder() throws Exception {
@@ -106,6 +139,18 @@ public class TdApiNotificationTest {
         callbackThread.setDaemon(true);
         callbackThread.start();
         return callbackTask;
+    }
+
+    private static void invokeCallback(TdApi tdApi, String name, Class<?>[] parameterTypes, Object... arguments)
+        throws Exception {
+        Class<?> callbackClass = Class.forName(TdApi.class.getName() + "$CtpTraderCallback");
+        Object callback = allocateWithoutConstructor(callbackClass);
+        Field ownerField = callbackClass.getDeclaredField("this$0");
+        ownerField.setAccessible(true);
+        ownerField.set(callback, tdApi);
+        Method method = callbackClass.getDeclaredMethod(name, parameterTypes);
+        method.setAccessible(true);
+        method.invoke(callback, arguments);
     }
 
     private static <T> T allocateWithoutConstructor(Class<T> type) throws Exception {

@@ -172,14 +172,14 @@ public final class ManagementWebApi implements WebApi {
             healthRefresher.run();
             healthService.clearRuntimeObservationFailure();
         } catch (RuntimeException e) {
-            log.warn("Runtime health refresh failed: type={}", e.getClass().getSimpleName());
+            log.error("Runtime health refresh failed: type={}", e.getClass().getSimpleName(), e);
             healthService.reportRuntimeObservationFailure("runtime health refresh failed");
         }
         try {
             healthService.updateStoredConfigVersion(configStore.currentVersion());
             healthService.clearConfigObservationFailure();
         } catch (ConfigStoreException e) {
-            log.warn("Unable to refresh stored config version for health: {}", e.getMessage());
+            log.error("Unable to refresh stored config version for health: {}", e.getMessage(), e);
             healthService.reportConfigObservationFailure("stored config is unavailable");
         }
         WebApiSupport.sendJson(exchange, 200, healthService.snapshot());

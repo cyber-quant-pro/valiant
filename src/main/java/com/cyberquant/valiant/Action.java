@@ -13,6 +13,8 @@ import org.apache.commons.lang3.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 
 import static com.cyberquant.valiant.utils.RequestUtils.*;
 import static com.cyberquant.valiant.utils.SymbolUtils.exchange;
@@ -89,10 +91,20 @@ public class Action {
             log.info("buyOpen:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this buyOpen", App.instance().tradingDay(), localSymbol, price, volume);
             return;
         }
-        ensureMarketDataReadyForOpen(localSymbol);
-
-        this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), true, price, volume, true);
+        submitOpenLong(localSymbol, price, volume);
         log.info("buyOpen:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
+    }
+
+    public synchronized OrderHandle submitOpenLong(String localSymbol, double price, int volume) {
+        requirePositiveVolume(volume);
+        ensureTradingReadyForOpen(localSymbol);
+        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, true);
+    }
+
+    public synchronized OrderHandle submitOpenLong(String localSymbol, double price, int volume, String orderRef) {
+        requirePositiveVolume(volume);
+        ensureTradingReadyForOpen(localSymbol);
+        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, true, orderRef);
     }
 
     /**
@@ -118,9 +130,20 @@ public class Action {
             log.info("sellOpen:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this sellOpen", App.instance().tradingDay(), localSymbol, price, volume);
             return;
         }
-        ensureMarketDataReadyForOpen(localSymbol);
-        this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), false, price, volume, true);
+        submitOpenShort(localSymbol, price, volume);
         log.info("sellOpen:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
+    }
+
+    public synchronized OrderHandle submitOpenShort(String localSymbol, double price, int volume) {
+        requirePositiveVolume(volume);
+        ensureTradingReadyForOpen(localSymbol);
+        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, true);
+    }
+
+    public synchronized OrderHandle submitOpenShort(String localSymbol, double price, int volume, String orderRef) {
+        requirePositiveVolume(volume);
+        ensureTradingReadyForOpen(localSymbol);
+        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, true, orderRef);
     }
 
     /**
@@ -142,6 +165,20 @@ public class Action {
         throw new IllegalStateException("opening position is blocked because market data is not ready: " + health);
     }
 
+    private void ensureTradingReadyForOpen(String localSymbol) {
+        ensureMarketDataReadyForOpen(localSymbol);
+        if (tdApi == null || !tdApi.isTradingReady()) {
+            String health = tdApi == null ? "trading API is disabled" : tdApi.healthSnapshot().toString();
+            throw new IllegalStateException("opening position is blocked because trading is not ready: " + health);
+        }
+    }
+
+    private static void requirePositiveVolume(int volume) {
+        if (volume <= 0) {
+            throw new IllegalArgumentException("volume must be positive");
+        }
+    }
+
     /**
      * 买入平仓
      *
@@ -154,8 +191,18 @@ public class Action {
             log.info("buyClose:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this buyClose", App.instance().tradingDay(), localSymbol, price, volume);
             return;
         }
-        this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), true, price, volume, false);
+        submitCloseShort(localSymbol, price, volume);
         log.info("buyClose:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
+    }
+
+    public synchronized OrderHandle submitCloseShort(String localSymbol, double price, int volume) {
+        requirePositiveVolume(volume);
+        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, false);
+    }
+
+    public synchronized OrderHandle submitCloseShort(String localSymbol, double price, int volume, String orderRef) {
+        requirePositiveVolume(volume);
+        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, false, orderRef);
     }
 
     /**
@@ -182,8 +229,23 @@ public class Action {
             log.info("sellClose:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this sellClose", App.instance().tradingDay(), localSymbol, price, volume);
             return;
         }
-        this.tdApi.orderInsert(exchange(localSymbol), symbol(localSymbol), false, price, volume, false);
+        submitCloseLong(localSymbol, price, volume);
         log.info("sellClose:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
+    }
+
+    public synchronized OrderHandle submitCloseLong(String localSymbol, double price, int volume) {
+        requirePositiveVolume(volume);
+        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, false);
+    }
+
+    public synchronized OrderHandle submitCloseLong(String localSymbol, double price, int volume, String orderRef) {
+        requirePositiveVolume(volume);
+        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, false, orderRef);
+    }
+
+    /** Reserve a CTP OrderRef so the strategy can durably record intent before sending the order. */
+    public synchronized String reserveOrderRef() {
+        return String.valueOf(nextId());
     }
 
     /**
@@ -283,8 +345,20 @@ public class Action {
      * @param localSymbol 合约
      */
     public synchronized void cancel(String orderId, String localSymbol) {
-        this.tdApi.orderCancel(orderId, exchange(localSymbol), symbol(localSymbol));
+        submitCancel(orderId, localSymbol);
         log.info("cancel:tradingDay={},orderId={},localSymbol={}", App.instance().tradingDay(), orderId, localSymbol);
+    }
+
+    /**
+     * Submit a cancellation and expose its asynchronous CTP acknowledgement.
+     * Final cancellation is still reported through {@code Strategy.onOrder}.
+     */
+    public synchronized CompletableFuture<Void> submitCancel(String orderId, String localSymbol) {
+        if (StringUtils.isBlank(orderId)) {
+            throw new IllegalArgumentException("exchange order id is blank");
+        }
+        return this.tdApi.orderCancel(orderId, exchange(localSymbol), symbol(localSymbol))
+            .thenApply(ignored -> null);
     }
 
     /**
@@ -292,7 +366,8 @@ public class Action {
      */
     public synchronized void cancelAll() {
         List<Order> orders = queryOrder(null, null, null);
-        List<Order> needCancelOrders = orders.stream().filter(o -> Lists.newArrayList(Status.NO_TRADE, Status.PART_TRADED).contains(o.getStatus())).toList();
+        List<Order> needCancelOrders = orders.stream().filter(o -> o.getStatus() != null
+            && o.getStatus().isQueueing()).toList();
         for (Order order : needCancelOrders) {
             this.tdApi.orderCancel(order.getOrderId(), order.getExchange().name(), order.getSymbol());
         }
@@ -342,6 +417,16 @@ public class Action {
         }
         Object o = JSON.parse(res);
         return new Order((JSONObject) o);
+    }
+
+    /** Query an order by the client-side CTP OrderRef rather than exchange OrderSysID. */
+    public synchronized Order queryOrderByRef(String orderRef) {
+        if (StringUtils.isBlank(orderRef)) {
+            return null;
+        }
+        return queryOrder(null, null, null).stream()
+            .filter(order -> Objects.equals(orderRef, order.getOrderRef()))
+            .findFirst().orElse(null);
     }
 
     /**

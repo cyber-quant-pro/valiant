@@ -102,7 +102,7 @@ public class PostUtils {
             Request request = new Request.Builder().url(webhook).post(body).build();
             try (Response response = CLIENT.newCall(request).execute()) {
                 if (!response.isSuccessful()) {
-                    log.warn("feishu post failed, responseCode={}", response.code());
+                    log.error("feishu post failed, responseCode={}", response.code());
                 }
             }
         } catch (Exception e) {

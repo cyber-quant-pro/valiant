@@ -440,8 +440,17 @@ public final class MinuteBarStore {
         try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
             channel.force(true);
         } catch (IOException e) {
+            // Windows does not allow opening directories through FileChannel. The batch files themselves
+            // are still fsynced before the atomic move; only the POSIX directory fsync is unavailable.
+            if (isWindows() && Files.isDirectory(directory)) {
+                return;
+            }
             throw new UncheckedIOException("file system cannot durably commit minute bar directory: " + directory, e);
         }
+    }
+
+    private static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows");
     }
 
     private void forceDirectoryHierarchy(Path directory) {

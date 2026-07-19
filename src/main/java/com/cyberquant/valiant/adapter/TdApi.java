@@ -15,6 +15,12 @@ import com.cyberquant.valiant.tool.TimeoutCanceller;
 import com.cyberquant.valiant.type.Contract;
 import com.cyberquant.valiant.type.Direction;
 import com.cyberquant.valiant.type.Offset;
+import com.cyberquant.valiant.type.Account;
+import com.cyberquant.valiant.type.Order;
+import com.cyberquant.valiant.type.OrderHandle;
+import com.cyberquant.valiant.type.Position;
+import com.cyberquant.valiant.type.PositionDetail;
+import com.cyberquant.valiant.type.Trade;
 import com.cyberquant.valiant.utils.ContractUtils;
 import com.cyberquant.valiant.utils.PostUtils;
 import com.cyberquant.valiant.utils.RequestUtils;
@@ -24,9 +30,11 @@ import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -36,6 +44,8 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static com.cyberquant.valiant.utils.RequestUtils.*;
 
@@ -53,9 +63,15 @@ public class TdApi implements LifeCycle {
 
     private static final long ORDER_NOTIFICATION_FORCE_SHUTDOWN_TIMEOUT_SECONDS = 6;
 
+    private static final int STRATEGY_EVENT_BUFFER_CAPACITY = 1_024;
+
+    private static final int RECOVERY_QUEUE_CAPACITY = 4;
+
     private final App app;
 
     private final ThreadPoolExecutor orderNotificationExecutor;
+
+    private final ThreadPoolExecutor recoveryExecutor;
 
     private CThostFtdcTraderApi api;
     private CtpTraderCallback spi;
@@ -66,12 +82,37 @@ public class TdApi implements LifeCycle {
 
     private final ConcurrentMap<Integer, OrderContext> pendingOrders = new ConcurrentHashMap<>();
 
+    private final AtomicBoolean recoveryScheduled = new AtomicBoolean();
+
+    private final Set<String> deliveredTradeKeys = ConcurrentHashMap.newKeySet();
+
+    private final Object strategyEventLock = new Object();
+
+    private final ArrayDeque<StrategyEvent> pendingStrategyEvents = new ArrayDeque<>();
+
+    private volatile TradingState tradingState = TradingState.CREATED;
+
+    private volatile String tradingStateReason = "not initialized";
+
+    private volatile boolean strategyDispatchReady;
+
+    private volatile ReconciliationSnapshot reconciliationSnapshot = ReconciliationSnapshot.empty();
+
+    private volatile String reconciledTradingDay;
+
+    private final AtomicLong tradeEventSequence = new AtomicLong();
+
+    private final AtomicInteger reconciliationPositionRequestId = new AtomicInteger();
+
+    private volatile long reconciliationTradeCut;
+
     private final JSONObject connectInfo;
 
     public TdApi(App app) {
         this.app = app;
         this.connectInfo = app.config().getJSONObject("connectInfo");
         this.orderNotificationExecutor = createOrderNotificationExecutor();
+        this.recoveryExecutor = createRecoveryExecutor();
     }
 
     private static String errorMsgOf(int res) {
@@ -98,6 +139,7 @@ public class TdApi implements LifeCycle {
         dcLibPath.ifPresent(System::load);
 
         api = CThostFtdcTraderApi.CreateFtdcTraderApi();
+        transitionTo(TradingState.CONNECTING, "waiting for trading front");
 
         log.info("td address:{}", connectInfo.getString("tdAddress"));
         log.info("td api version:{}", CThostFtdcTraderApi.GetApiVersion());
@@ -113,31 +155,7 @@ public class TdApi implements LifeCycle {
         f.join();
 
         //素质三连
-        justDo(authenticate());
-        log.info("authenticate success");
-
-        justDo(userLogin());
-        LoggingContext.updateTradingDay(api.GetTradingDay());
-        log.info("user login success");
-
-        justDo(settlementInfoConfirm());
-        log.info("settlementInfo confirm success");
-
-        JSONArray instruments = JSON.parseArray(qryInstrument().get());
-        log.info("contracts query success,total:{}", instruments.size());
-
-
-        List<Contract> contracts = instruments.stream().map(i -> {
-            JSONObject data = (JSONObject) JSON.toJSON(i);
-            return new Contract(data);
-        }).toList();
-
-        contracts.forEach(c-> {
-            SymbolUtils.updateSymbolExchangeMapping(c.getSymbol(),c.getExchange().name());
-            ContractUtils.put(c);
-        });
-        contracts.forEach(c -> this.app.strategyList().forEach(s -> s.onContract(c)));
-        log.info("dispatch contracts success");
+        establishSession(true);
 
         log.info("tdApi init success");
 
@@ -145,6 +163,11 @@ public class TdApi implements LifeCycle {
 
     @Override
     public void destroy() {
+        synchronized (strategyEventLock) {
+            strategyDispatchReady = false;
+            pendingStrategyEvents.clear();
+        }
+        transitionTo(TradingState.STOPPED, "trading API stopped");
         CThostFtdcTraderApi currentApi = api;
         api = null;
         spi = null;
@@ -155,6 +178,7 @@ public class TdApi implements LifeCycle {
         } finally {
             pendingOrders.clear();
             shutdownOrderNotificationExecutor();
+            shutdownExecutor(recoveryExecutor, "trading recovery executor");
         }
         log.info("tdApi destroy success");
     }
@@ -165,7 +189,7 @@ public class TdApi implements LifeCycle {
             if (!orderNotificationExecutor.awaitTermination(ORDER_NOTIFICATION_SHUTDOWN_TIMEOUT_SECONDS,
                 TimeUnit.SECONDS)) {
                 int droppedNotifications = orderNotificationExecutor.shutdownNow().size();
-                log.warn("order notification executor forced to stop, droppedNotifications={}", droppedNotifications);
+                log.error("order notification executor forced to stop, droppedNotifications={}", droppedNotifications);
                 if (!orderNotificationExecutor.awaitTermination(ORDER_NOTIFICATION_FORCE_SHUTDOWN_TIMEOUT_SECONDS,
                     TimeUnit.SECONDS)) {
                     throw new IllegalStateException("order notification executor did not terminate");
@@ -187,6 +211,27 @@ public class TdApi implements LifeCycle {
             new ThreadPoolExecutor.AbortPolicy());
     }
 
+    private static ThreadPoolExecutor createRecoveryExecutor() {
+        ThreadFactory threadFactory = new ThreadFactoryBuilder().setNameFormat("td-recovery-%d")
+            .setDaemon(true).setUncaughtExceptionHandler((thread, throwable) ->
+                log.error("trading recovery executor uncaught exception", throwable)).build();
+        return new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(RECOVERY_QUEUE_CAPACITY), threadFactory, new ThreadPoolExecutor.AbortPolicy());
+    }
+
+    private static void shutdownExecutor(ThreadPoolExecutor executor, String name) {
+        executor.shutdown();
+        try {
+            if (!executor.awaitTermination(ORDER_NOTIFICATION_SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                int dropped = executor.shutdownNow().size();
+                log.error("{} forced to stop, droppedTasks={}", name, dropped);
+            }
+        } catch (InterruptedException e) {
+            executor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+    }
+
     boolean enqueueOrderFailureNotification(String localSymbol, Offset offset, Direction direction, int volume,
         String reason) {
         try {
@@ -201,8 +246,150 @@ public class TdApi implements LifeCycle {
         }
     }
 
+    private void establishSession(boolean loadContracts) {
+        transitionTo(TradingState.AUTHENTICATING, "authenticating trading session");
+        justDo(authenticate());
+        transitionTo(TradingState.LOGGING_IN, "logging in trading session");
+        justDo(userLogin());
+        LoggingContext.updateTradingDay(api.GetTradingDay());
+        String currentTradingDay = api.GetTradingDay();
+        if (!Objects.equals(reconciledTradingDay, currentTradingDay)) {
+            deliveredTradeKeys.clear();
+            reconciledTradingDay = currentTradingDay;
+        }
+        justDo(settlementInfoConfirm());
+        if (loadContracts) {
+            loadContracts();
+        }
+        transitionTo(TradingState.RECONCILING, "reconciling broker state");
+        ReconciliationSnapshot snapshot = queryReconciliationSnapshot();
+        reconciliationSnapshot = snapshot;
+        snapshot.trades().forEach(trade -> deliveredTradeKeys.add(tradeKey(trade)));
+        applyReconciliationSnapshot(snapshot);
+        transitionTo(TradingState.READY, "trading session reconciled");
+    }
+
+    private void loadContracts() {
+        JSONArray instruments = JSON.parseArray(justDoCall(qryInstrument()));
+        List<Contract> contracts = instruments == null ? List.of() : instruments.stream().map(item -> {
+            JSONObject data = (JSONObject) JSON.toJSON(item);
+            return new Contract(data);
+        }).toList();
+        contracts.forEach(contract -> {
+            SymbolUtils.updateSymbolExchangeMapping(contract.getSymbol(), contract.getExchange().name());
+            ContractUtils.put(contract);
+        });
+        contracts.forEach(contract -> app.strategyList().forEach(strategy -> strategy.onContract(contract)));
+        log.info("contracts query success,total:{}", contracts.size());
+    }
+
+    private ReconciliationSnapshot queryReconciliationSnapshot() {
+        Account account = parseOne(justDoCall(qryTradingAccount()), Account::new);
+        pauseBetweenQueries();
+        List<Order> orders = parseMany(justDoCall(qryOrder(null, null, null)), Order::new);
+        pauseBetweenQueries();
+        List<Trade> trades = parseMany(justDoCall(qryTrade(null, null, null)), Trade::new);
+        pauseBetweenQueries();
+        List<PositionDetail> details = parseMany(justDoCall(qryInvestorPositionDetail(null)), PositionDetail::new);
+        pauseBetweenQueries();
+        List<Position> positions = parseMany(justDoCall(qryReconciliationPosition()), Position::new);
+        log.info("trading state reconciled, positions={}, details={}, orders={}, trades={}", positions.size(),
+            details.size(), orders.size(), trades.size());
+        return new ReconciliationSnapshot(account, positions, details, orders, trades);
+    }
+
+    private CompletableFuture<String> qryReconciliationPosition() {
+        CThostFtdcQryInvestorPositionField request = new CThostFtdcQryInvestorPositionField();
+        request.setBrokerID(connectInfo.getString("brokerId"));
+        request.setInvestorID(connectInfo.getString("investorId"));
+        int requestId = RequestUtils.nextId();
+        reconciliationPositionRequestId.set(requestId);
+        return call(currentRequestId -> api.ReqQryInvestorPosition(request, currentRequestId), requestId);
+    }
+
+    private static void pauseBetweenQueries() {
+        try {
+            Thread.sleep(500);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while pacing CTP reconciliation queries", e);
+        }
+    }
+
+    private static <T> T parseOne(String response, java.util.function.Function<JSONObject, T> mapper) {
+        if (StringUtils.isBlank(response) || com.cyberquant.valiant.Constants.nullStr(response)) {
+            return null;
+        }
+        return mapper.apply(JSON.parseObject(response));
+    }
+
+    private static <T> List<T> parseMany(String response, java.util.function.Function<JSONObject, T> mapper) {
+        if (StringUtils.isBlank(response) || com.cyberquant.valiant.Constants.nullStr(response)) {
+            return List.of();
+        }
+        Object parsed = JSON.parse(response);
+        if (parsed instanceof JSONArray array) {
+            return array.stream().map(item -> mapper.apply((JSONObject) item)).toList();
+        }
+        return List.of(mapper.apply((JSONObject) parsed));
+    }
+
+    private void applyReconciliationSnapshot(ReconciliationSnapshot snapshot) {
+        AccountHolder holder = app.tool(AccountHolder.class);
+        if (holder != null) {
+            holder.reconcile(snapshot.account(), snapshot.positions(), snapshot.positionDetails());
+        }
+    }
+
+    /** Enable strategy order/fill delivery after the market-data dispatcher and tools are ready. */
+    public void activateStrategyDispatch() {
+        synchronized (strategyEventLock) {
+            if (tradingState != TradingState.READY || app.action() == null || app.action().mdApi() == null
+                || !app.action().mdApi().isStrategyDispatchReady()) {
+                return;
+            }
+            applyReconciliationSnapshot(reconciliationSnapshot);
+            strategyDispatchReady = true;
+            while (!pendingStrategyEvents.isEmpty()) {
+                StrategyEvent event = pendingStrategyEvents.removeFirst();
+                dispatchStrategyEvent(event.trade() != null && event.sequence() <= reconciliationTradeCut
+                    ? event.withoutCacheUpdate() : event);
+            }
+        }
+    }
+
+    private void pauseStrategyDispatch() {
+        synchronized (strategyEventLock) {
+            strategyDispatchReady = false;
+        }
+    }
+
+    public synchronized boolean isTradingReady() {
+        return tradingState == TradingState.READY && strategyDispatchReady;
+    }
+
+    public synchronized int executeWithTradingGuard(boolean open, String symbol,
+        java.util.function.IntSupplier submitter) {
+        if (!isTradingReady()) {
+            throw new IllegalStateException("order submission is blocked: " + healthSnapshot());
+        }
+        return open ? app.executeWithMarketDataGuard(symbol, submitter) : submitter.getAsInt();
+    }
+
+    public TradingHealthSnapshot healthSnapshot() {
+        return new TradingHealthSnapshot(tradingState, tradingState == TradingState.READY && strategyDispatchReady,
+            strategyDispatchReady, tradingStateReason);
+    }
+
+    private synchronized void transitionTo(TradingState state, String reason) {
+        tradingState = state;
+        tradingStateReason = reason;
+        log.info("trading state changed,state={},reason={}", state, reason);
+    }
+
     public String getTradingDay() {
-        return api.GetTradingDay();
+        CThostFtdcTraderApi currentApi = api;
+        return currentApi == null ? null : currentApi.GetTradingDay();
     }
 
     public CompletableFuture<Void> registerFront() {
@@ -253,7 +440,29 @@ public class TdApi implements LifeCycle {
         return run(requestId -> api.ReqSettlementInfoConfirm(req, requestId), RequestUtils.nextId());
     }
 
-    public CompletableFuture<String> orderInsert(String exchangeId, String instrumentID, boolean direction, double price, int volume,boolean open) {
+    public CompletableFuture<String> orderInsert(String exchangeId, String instrumentID, boolean direction,
+        double price, int volume, boolean open) {
+        return submitOrderInternal(exchangeId, instrumentID, direction, price, volume, open).response();
+    }
+
+    public OrderHandle submitOrder(String exchangeId, String instrumentID, boolean direction, double price,
+        int volume, boolean open) {
+        return submitOrderInternal(exchangeId, instrumentID, direction, price, volume, open, null).handle();
+    }
+
+    public OrderHandle submitOrder(String exchangeId, String instrumentID, boolean direction, double price,
+        int volume, boolean open, String reservedOrderRef) {
+        return submitOrderInternal(exchangeId, instrumentID, direction, price, volume, open,
+            reservedOrderRef).handle();
+    }
+
+    private SubmittedOrder submitOrderInternal(String exchangeId, String instrumentID, boolean direction,
+        double price, int volume, boolean open) {
+        return submitOrderInternal(exchangeId, instrumentID, direction, price, volume, open, null);
+    }
+
+    private SubmittedOrder submitOrderInternal(String exchangeId, String instrumentID, boolean direction,
+        double price, int volume, boolean open, String reservedOrderRef) {
 
 
         CThostFtdcInputOrderField orderField = new CThostFtdcInputOrderField();
@@ -285,7 +494,7 @@ public class TdApi implements LifeCycle {
         orderField.setContingentCondition(ctp4jConstants.THOST_FTDC_CC_Immediately);
         orderField.setForceCloseReason(ctp4jConstants.THOST_FTDC_FCC_NotForceClose);
 
-        int reqId = RequestUtils.nextId();
+        int reqId = reservedOrderRef == null ? RequestUtils.nextId() : parseReservedOrderRef(reservedOrderRef);
         String orderRef = String.valueOf(reqId);
         orderField.setOrderRef(orderRef);
         orderField.setRequestID(reqId);
@@ -295,10 +504,11 @@ public class TdApi implements LifeCycle {
         try {
             res = call(requestId -> {
                 if (open) {
-                    return app.executeWithMarketDataGuard(instrumentID,
+                    return executeWithTradingGuard(true, instrumentID,
                         () -> api.ReqOrderInsert(orderField, requestId));
                 }
-                return api.ReqOrderInsert(orderField, requestId);
+                return executeWithTradingGuard(false, instrumentID,
+                    () -> api.ReqOrderInsert(orderField, requestId));
             }, reqId);
         } catch (RuntimeException e) {
             pendingOrders.remove(reqId, orderContext);
@@ -309,11 +519,20 @@ public class TdApi implements LifeCycle {
             "ctpRequestId={} orderRef={} exchange={} symbol={} direction={} offset={} price={} volume={}", reqId,
             orderRef, exchangeId, instrumentID, direction ? "BUY" : "SELL", open ? "OPEN" : "CLOSE", price, volume);
 
-        AccountHolder accountHolder = App.instance().tool(AccountHolder.class);
-        if (accountHolder != null) {
-            accountHolder.watch(exchangeId, instrumentID, direction, price, volume, open);
+        OrderHandle handle = new OrderHandle(orderRef, res.thenApply(ignored -> null));
+        return new SubmittedOrder(handle, res);
+    }
+
+    private static int parseReservedOrderRef(String orderRef) {
+        try {
+            int value = Integer.parseInt(orderRef);
+            if (value <= 0) {
+                throw new IllegalArgumentException("reserved OrderRef must be positive");
+            }
+            return value;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("reserved OrderRef must be numeric", e);
         }
-        return res;
     }
 
     private void scheduleOrderContextCleanup(int requestId, OrderContext orderContext) {
@@ -332,7 +551,8 @@ public class TdApi implements LifeCycle {
         req.setActionFlag(ctp4jConstants.THOST_FTDC_AF_Delete);
         req.setOrderActionRef(RequestUtils.nextId());
         int requestId = RequestUtils.nextId();
-        CompletableFuture<String> response = call(currentRequestId -> api.ReqOrderAction(req, currentRequestId),
+        CompletableFuture<String> response = call(currentRequestId ->
+            executeWithTradingGuard(false, instrumentId, () -> api.ReqOrderAction(req, currentRequestId)),
             requestId);
         AuditLog.info(LogEvents.ORDER_CANCEL_ACCEPTED,
             "ctpRequestId={} orderId={} exchange={} symbol={}", requestId, orderSysId, exchangeId, instrumentId);
@@ -447,6 +667,85 @@ public class TdApi implements LifeCycle {
         return call(requestId -> api.ReqQryTradingAccount(req, requestId), RequestUtils.nextId());
     }
 
+    private void scheduleRecovery() {
+        pauseStrategyDispatch();
+        if (!recoveryScheduled.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            recoveryExecutor.execute(() -> {
+                try {
+                    establishSession(false);
+                    activateStrategyDispatch();
+                    if (!isTradingReady()) {
+                        throw new IllegalStateException("strategy dispatcher is unavailable after TD recovery");
+                    }
+                    log.info("trading session recovery success");
+                } catch (Throwable throwable) {
+                    if (tradingState != TradingState.DISCONNECTED && tradingState != TradingState.STOPPED) {
+                        transitionTo(TradingState.ERROR, "trading session recovery failed: "
+                            + throwable.getMessage());
+                    }
+                    log.error("trading session recovery failed; order submission remains blocked", throwable);
+                } finally {
+                    recoveryScheduled.set(false);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            recoveryScheduled.set(false);
+            transitionTo(TradingState.ERROR, "trading recovery queue is full");
+            log.error("trading recovery task rejected", e);
+        }
+    }
+
+    private void publishStrategyEvent(StrategyEvent event) {
+        synchronized (strategyEventLock) {
+            if (!strategyDispatchReady) {
+                if (pendingStrategyEvents.size() >= STRATEGY_EVENT_BUFFER_CAPACITY) {
+                    transitionTo(TradingState.ERROR, "strategy trading-event buffer is full");
+                    log.error("strategy trading-event buffer is full; order submission disabled");
+                    return;
+                }
+                pendingStrategyEvents.addLast(event);
+                return;
+            }
+            dispatchStrategyEvent(event);
+        }
+    }
+
+    private void dispatchStrategyEvent(StrategyEvent event) {
+        try {
+            if (event.trade() != null) {
+                AccountHolder holder = app.tool(AccountHolder.class);
+                if (holder != null && event.applyToCache()) {
+                    holder.applyTrade(event.trade());
+                }
+                app.action().mdApi().dispatch(event.trade());
+            } else {
+                app.action().mdApi().dispatch(event.order());
+            }
+        } catch (RuntimeException e) {
+            strategyDispatchReady = false;
+            transitionTo(TradingState.ERROR, "strategy trading-event dispatch failed: " + e.getMessage());
+            log.error("strategy trading-event dispatch failed; order submission disabled", e);
+        }
+    }
+
+    private boolean isLocalOrderRef(String orderRef) {
+        if (StringUtils.isBlank(orderRef)) {
+            return false;
+        }
+        try {
+            return pendingOrders.containsKey(Integer.parseInt(orderRef.trim()));
+        } catch (NumberFormatException ignored) {
+            return false;
+        }
+    }
+
+    private static String tradeKey(Trade trade) {
+        return String.valueOf(trade.getExchange()) + ':' + trade.getTradeId();
+    }
+
     private class CtpTraderCallback extends CThostFtdcTraderSpi {
 
         @Override
@@ -460,7 +759,10 @@ public class TdApi implements LifeCycle {
         public void OnFrontConnected() {
             LoggingContext.activateBase();
             log.debug("event={} callback=OnFrontConnected", LogEvents.CTP_CALLBACK);
-            handleResponse("", null, REGISTER_FRONT_REQ_ID, true);
+            if (!handleResponseIfPending("", null, REGISTER_FRONT_REQ_ID, true)) {
+                transitionTo(TradingState.CONNECTING, "trading front reconnected");
+                scheduleRecovery();
+            }
         }
 
         @Override
@@ -530,6 +832,10 @@ public class TdApi implements LifeCycle {
         @Override
         public void OnRtnOrder(CThostFtdcOrderField pOrder) {
             LoggingContext.activateBase();
+            if (pOrder == null) {
+                transitionTo(TradingState.ERROR, "received null order update");
+                return;
+            }
             log.debug("event={} callback=OnRtnOrder orderRef={} status={}", LogEvents.CTP_CALLBACK,
                 pOrder.getOrderRef(), pOrder.getStatusMsg());
             if (pOrder.getFrontID() == frontId && pOrder.getSessionID() == sessionId) {
@@ -540,6 +846,15 @@ public class TdApi implements LifeCycle {
             if (timeoutCanceller != null) {
                 timeoutCanceller.watch(JSON.toJSONString(pOrder));
             }
+            Order order = new Order((JSONObject) JSON.toJSON(pOrder));
+            order.setLocal(pOrder.getFrontID() == frontId && pOrder.getSessionID() == sessionId);
+            if (order.getSymbol() == null || order.getExchange() == null || order.getDirection() == null
+                || order.getOffset() == null || order.getStatus() == null) {
+                transitionTo(TradingState.ERROR, "invalid order update received");
+                log.error("invalid order update; order submission disabled,orderRef={}", pOrder.getOrderRef());
+                return;
+            }
+            publishStrategyEvent(StrategyEvent.order(order));
         }
 
         @Override
@@ -587,6 +902,9 @@ public class TdApi implements LifeCycle {
         @Override
         public void OnRspQryInvestorPosition(CThostFtdcInvestorPositionField pInvestorPosition, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
             logCallback("OnRspQryInvestorPosition", nRequestID, bIsLast);
+            if (bIsLast && reconciliationPositionRequestId.compareAndSet(nRequestID, 0)) {
+                reconciliationTradeCut = tradeEventSequence.get();
+            }
             handleResponse(pInvestorPosition, pRspInfo, nRequestID, bIsLast);
         }
 
@@ -623,6 +941,8 @@ public class TdApi implements LifeCycle {
         @Override
         public void OnFrontDisconnected(int nReason) {
             LoggingContext.activateBase();
+            pauseStrategyDispatch();
+            transitionTo(TradingState.DISCONNECTED, "trading front disconnected: " + nReason);
             log.warn("event={} callback=OnFrontDisconnected reason={}", LogEvents.CTP_CALLBACK, nReason);
         }
 
@@ -695,6 +1015,9 @@ public class TdApi implements LifeCycle {
         @Override
         public void OnErrRtnOrderAction(CThostFtdcOrderActionField pOrderAction, CThostFtdcRspInfoField pRspInfo) {
             logErrorCallback("OnErrRtnOrderAction", pRspInfo);
+            if (pOrderAction != null) {
+                handleResponseIfPending(pOrderAction, pRspInfo, pOrderAction.getRequestID(), true);
+            }
         }
 
         @Override
@@ -733,8 +1056,26 @@ public class TdApi implements LifeCycle {
         @Override
         public void OnRtnTrade(CThostFtdcTradeField pTrade) {
             LoggingContext.activateBase();
-            log.debug("event={} callback=OnRtnTrade", LogEvents.CTP_CALLBACK);
-
+            if (pTrade == null) {
+                transitionTo(TradingState.ERROR, "received null trade update");
+                return;
+            }
+            Trade trade = new Trade((JSONObject) JSON.toJSON(pTrade));
+            trade.setLocal(isLocalOrderRef(pTrade.getOrderRef()));
+            if (StringUtils.isBlank(trade.getTradeId()) || trade.getSymbol() == null || trade.getExchange() == null
+                || trade.getDirection() == null || trade.getOffset() == null || trade.getVolume() <= 0) {
+                transitionTo(TradingState.ERROR, "invalid trade update received");
+                log.error("invalid trade update; order submission disabled,orderRef={}", pTrade.getOrderRef());
+                return;
+            }
+            String key = tradeKey(trade);
+            if (deliveredTradeKeys.add(key)) {
+                log.debug("event={} callback=OnRtnTrade tradeId={} orderRef={}", LogEvents.CTP_CALLBACK,
+                    trade.getTradeId(), trade.getOrderRef());
+                publishStrategyEvent(StrategyEvent.trade(trade, tradeEventSequence.incrementAndGet()));
+            } else {
+                log.debug("ignore duplicate trade callback,tradeKey={}", key);
+            }
         }
 
         private void logCallback(String callback, int requestId, boolean isLast) {
@@ -748,7 +1089,9 @@ public class TdApi implements LifeCycle {
         private void logErrorCallback(String callback, CThostFtdcRspInfoField responseInfo) {
             LoggingContext.activateBase();
             int errorId = responseInfo == null ? -1 : responseInfo.getErrorID();
-            log.warn("event={} callback={} errorId={}", LogEvents.CTP_CALLBACK_ERROR, callback, errorId);
+            String errorMsg = responseInfo == null ? null : responseInfo.getErrorMsg();
+            log.error("event={} callback={} errorId={} errorMsg={}", LogEvents.CTP_CALLBACK_ERROR, callback,
+                errorId, errorMsg);
         }
 
         private OrderContext completeOrderRequest(String orderRef, Object data, CThostFtdcRspInfoField responseInfo) {
@@ -807,6 +1150,56 @@ public class TdApi implements LifeCycle {
 
         private boolean markFailureNotified() {
             return failureNotified.compareAndSet(false, true);
+        }
+    }
+
+    public enum TradingState {
+        CREATED,
+        CONNECTING,
+        AUTHENTICATING,
+        LOGGING_IN,
+        RECONCILING,
+        READY,
+        DISCONNECTED,
+        ERROR,
+        STOPPED
+    }
+
+    public record TradingHealthSnapshot(TradingState state, boolean ready, boolean strategyDispatchReady,
+                                        String reason) {
+    }
+
+    private record SubmittedOrder(OrderHandle handle, CompletableFuture<String> response) {
+    }
+
+    private record StrategyEvent(Order order, Trade trade, boolean applyToCache, long sequence) {
+
+        private static StrategyEvent order(Order order) {
+            return new StrategyEvent(Order.copyOf(order), null, false, 0L);
+        }
+
+        private static StrategyEvent trade(Trade trade, long sequence) {
+            return new StrategyEvent(null, Trade.copyOf(trade), true, sequence);
+        }
+
+        private StrategyEvent withoutCacheUpdate() {
+            return new StrategyEvent(order, trade, false, sequence);
+        }
+    }
+
+    private record ReconciliationSnapshot(Account account, List<Position> positions,
+                                          List<PositionDetail> positionDetails, List<Order> orders,
+                                          List<Trade> trades) {
+
+        private ReconciliationSnapshot {
+            positions = positions == null ? List.of() : List.copyOf(positions);
+            positionDetails = positionDetails == null ? List.of() : List.copyOf(positionDetails);
+            orders = orders == null ? List.of() : List.copyOf(orders);
+            trades = trades == null ? List.of() : List.copyOf(trades);
+        }
+
+        private static ReconciliationSnapshot empty() {
+            return new ReconciliationSnapshot(null, List.of(), List.of(), List.of(), List.of());
         }
     }
 }

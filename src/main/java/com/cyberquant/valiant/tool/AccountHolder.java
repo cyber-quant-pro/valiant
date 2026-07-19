@@ -2,21 +2,26 @@ package com.cyberquant.valiant.tool;
 
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
-import com.cyberquant.valiant.type.*;
-import com.cyberquant.valiant.utils.ContractUtils;
-import com.google.common.collect.Lists;
+import com.cyberquant.valiant.type.Account;
+import com.cyberquant.valiant.type.Direction;
+import com.cyberquant.valiant.type.Offset;
+import com.cyberquant.valiant.type.Position;
+import com.cyberquant.valiant.type.PositionDetail;
+import com.cyberquant.valiant.type.PositionType;
+import com.cyberquant.valiant.type.Trade;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
+/** Small in-memory account cache. Positions move only on broker snapshots or confirmed fills. */
 @Slf4j
 public class AccountHolder implements LifeCycle {
 
@@ -24,152 +29,207 @@ public class AccountHolder implements LifeCycle {
     @Getter
     private Account account;
 
-    @Setter
-    @Getter
     private List<Position> positions;
 
-    @Setter
-    @Getter
     private List<PositionDetail> positionDetails;
 
     private ScheduledExecutorService scheduler;
 
-    //刷新间隔，单位秒，默认是5分钟
-    private int refreshPeriod = 5 * 60;
+    private final int refreshPeriod;
 
     public AccountHolder(int refreshPeriod) {
         this.refreshPeriod = refreshPeriod;
     }
 
-    public List<Position> getPositions(String symbol) {
+    public synchronized List<Position> getPositions(String symbol) {
         if (positions == null) {
-            return Lists.newArrayList();
-        }
-        if (symbol == null) {
-            return positions;
+            return List.of();
         }
         return positions.stream()
-                .filter(position -> position.getSymbol().equals(symbol))
-                .filter(position -> position.getVolume()>0) //恶心的CTP，持仓为0的也会查出来
-                .collect(Collectors.toList());
+            .filter(position -> symbol == null || symbol.equals(position.getSymbol()))
+            .filter(position -> position.getVolume() > 0)
+            .map(AccountHolder::copyPosition)
+            .toList();
     }
 
-    public List<PositionDetail> getPositionDetails(String symbol) {
+    public List<Position> getPositions() {
+        return getPositions(null);
+    }
+
+    public synchronized void setPositions(List<Position> positions) {
+        this.positions = positions == null ? new ArrayList<>() : positions.stream()
+            .map(AccountHolder::copyPosition).collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    public synchronized List<PositionDetail> getPositionDetails(String symbol) {
         if (positionDetails == null) {
-            return Lists.newArrayList();
-        }
-        if (symbol == null) {
-            return positionDetails;
+            return List.of();
         }
         return positionDetails.stream()
-                .filter(positionDetail -> positionDetail.getSymbol().equals(symbol))
-                .filter(positionDetail -> positionDetail.getVolume()>0) //恶心的CTP，持仓为0的也会查出来
-                .collect(Collectors.toList());
+            .filter(detail -> symbol == null || symbol.equals(detail.getSymbol()))
+            .filter(detail -> detail.getVolume() > 0)
+            .map(AccountHolder::copyPositionDetail)
+            .toList();
+    }
+
+    public List<PositionDetail> getPositionDetails() {
+        return getPositionDetails(null);
+    }
+
+    public synchronized void setPositionDetails(List<PositionDetail> positionDetails) {
+        this.positionDetails = positionDetails == null ? new ArrayList<>() : positionDetails.stream()
+            .map(AccountHolder::copyPositionDetail).collect(Collectors.toCollection(ArrayList::new));
     }
 
     private Runnable refresh() {
         return () -> {
-            try{
-                LocalTime now = LocalTime.now();
-                if (isInTradingTime(now)) {
-                    log.debug("account position refresh start");
-                    account = App.instance().action().queryAccount();
-                    Thread.sleep(500);
-                    positions = App.instance().action().queryPosition(null);
-                    Thread.sleep(500);
-                    positionDetails = App.instance().action().queryPositionDetail(null);
-                    log.info("account position refresh success");
-                } else {
-                    log.debug("not in trading time,ignore refresh");
+            try {
+                if (!isInTradingTime(LocalTime.now())) {
+                    log.debug("not in trading time, ignore account refresh");
+                    return;
                 }
-            }catch (Throwable e){
+                Account refreshedAccount = App.instance().action().queryAccount();
+                Thread.sleep(500);
+                List<Position> refreshedPositions = App.instance().action().queryPosition(null);
+                Thread.sleep(500);
+                List<PositionDetail> refreshedDetails = App.instance().action().queryPositionDetail(null);
+                reconcile(refreshedAccount, refreshedPositions, refreshedDetails);
+                log.info("account position refresh success");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Throwable e) {
                 log.error("account position refresh failed", e);
             }
-
         };
     }
 
-
     private static boolean isInTradingTime(LocalTime time) {
-        // 日盘时间段
         boolean morning1 = !time.isBefore(LocalTime.of(8, 45)) && time.isBefore(LocalTime.of(10, 15));
         boolean morning2 = !time.isBefore(LocalTime.of(10, 30)) && time.isBefore(LocalTime.of(11, 30));
         boolean afternoon = !time.isBefore(LocalTime.of(13, 30)) && time.isBefore(LocalTime.of(15, 0));
-
-        // 夜盘时间段（示例：21:00–23:00 和 21:00–02:30）
-        boolean night1 = !time.isBefore(LocalTime.of(20, 45)) && time.isBefore(LocalTime.of(23, 59,59));
-        boolean night2 = time.isBefore(LocalTime.of(2, 30)); // 当天0点–2:30
-
+        boolean night1 = !time.isBefore(LocalTime.of(20, 45)) && time.isBefore(LocalTime.of(23, 59, 59));
+        boolean night2 = time.isBefore(LocalTime.of(2, 30));
         return morning1 || morning2 || afternoon || night1 || night2;
     }
 
     @Override
     public void init() {
-        log.debug("scheduleAtFixedRate called", new Exception("Debug"));
-        scheduler = Executors.newSingleThreadScheduledExecutor();
-        scheduler.scheduleAtFixedRate(refresh(),0,refreshPeriod, TimeUnit.SECONDS);
+        scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "account-holder-refresh");
+            thread.setDaemon(true);
+            return thread;
+        });
+        scheduler.scheduleAtFixedRate(refresh(), 0, refreshPeriod, TimeUnit.SECONDS);
         log.info("AccountHolder init success");
     }
 
     @Override
     public void destroy() {
-        if(scheduler != null) {
+        if (scheduler != null) {
             scheduler.shutdown();
             scheduler = null;
         }
-        positions = null;
-        positionDetails = null;
+        synchronized (this) {
+            positions = null;
+            positionDetails = null;
+        }
         log.info("AccountHolder destroy success");
     }
 
-
-    public void watch(String exchangeId, String instrumentID, boolean direction, double price, int volume,boolean open) {
-
-        //目前认为，平仓必成，开仓可能由于滑点可能不成，反正一切以风控为先
-        if(!open){
-
-            PositionType wantCloseType = direction ? PositionType.SHORT : PositionType.LONG;
-
-            if(Objects.nonNull(account)){
-                //仅释放保证金，不计算盈亏
-                Contract contract = ContractUtils.get(instrumentID);
-                int size = contract.getSize();
-
-                double marginRatio = direction ? contract.getLongMarginRatio() : contract.getShortMarginRatio();
-                double marginRequiredPerLot = price * size * marginRatio;
-                double releasedMargin =marginRequiredPerLot * volume;
-                account.setAvailable(account.getAvailable() + releasedMargin);
-                account.setCurrMargin(account.getCurrMargin() - releasedMargin);
-            }
-
-            if (Objects.nonNull(positions)) {
-                positions.stream()
-                        .filter(position -> position.getSymbol().equals(instrumentID))
-                        .filter(position -> position.getPositionType() == wantCloseType)
-                        .filter(position -> position.getVolume()>0)
-                        .forEach(position -> position.setVolume(position.getVolume() - volume));
-            }
-
-            if (Objects.nonNull(positionDetails)) {
-                int closedVolume = 0;
-                for (PositionDetail positionDetail : positionDetails) {
-                    if(closedVolume == volume){
-                        break;
-                    }
-                    if (!positionDetail.getSymbol().equals(instrumentID) || positionDetail.getPositionType() != wantCloseType||positionDetail.getVolume() <= 0) {
-                        continue;
-                    }
-
-                    int canCloseVolume = Math.min(positionDetail.getVolume(),volume-closedVolume);
-                    positionDetail.setVolume(positionDetail.getVolume() - canCloseVolume);
-                    closedVolume += canCloseVolume;
-                }
-            }
-
-        }
-
-
+    /** Replace the cache with an authoritative broker snapshot. */
+    public synchronized void reconcile(Account refreshedAccount, List<Position> refreshedPositions,
+        List<PositionDetail> refreshedDetails) {
+        account = refreshedAccount;
+        setPositions(refreshedPositions);
+        setPositionDetails(refreshedDetails);
     }
 
+    /** Apply only a confirmed broker fill. Money fields remain broker-snapshot driven. */
+    public synchronized void applyTrade(Trade trade) {
+        if (trade == null || trade.getVolume() <= 0 || trade.getSymbol() == null || trade.getDirection() == null
+            || trade.getOffset() == null) {
+            throw new IllegalArgumentException("invalid trade");
+        }
+        if (positions == null) {
+            positions = new ArrayList<>();
+        }
+        if (positionDetails == null) {
+            positionDetails = new ArrayList<>();
+        }
+        if (trade.getOffset() == Offset.OPEN) {
+            applyOpen(trade);
+        } else {
+            applyClose(trade);
+        }
+    }
 
+    /**
+     * Kept for source compatibility. Submission-time position mutation is intentionally disabled;
+     * {@link #applyTrade(Trade)} is the only incremental update path.
+     */
+    @Deprecated
+    public void watch(String exchangeId, String instrumentId, boolean direction, double price, int volume,
+        boolean open) {
+        log.debug("ignore optimistic position update for submitted order, symbol={}", instrumentId);
+    }
+
+    private void applyOpen(Trade trade) {
+        PositionType type = trade.getDirection() == Direction.BUY ? PositionType.LONG : PositionType.SHORT;
+        Position position = positions.stream()
+            .filter(item -> trade.getSymbol().equals(item.getSymbol()) && type == item.getPositionType())
+            .findFirst().orElse(null);
+        if (position == null) {
+            position = Position.builder().symbol(trade.getSymbol()).exchange(trade.getExchange())
+                .positionType(type).build();
+            positions.add(position);
+        }
+        position.setVolume(position.getVolume() + trade.getVolume());
+        position.setTdVolume(position.getTdVolume() + trade.getVolume());
+        positionDetails.add(PositionDetail.builder().symbol(trade.getSymbol()).exchange(trade.getExchange())
+            .positionType(type).tradeId(trade.getTradeId()).volume(trade.getVolume())
+            .openPrice(trade.getPrice()).build());
+    }
+
+    private void applyClose(Trade trade) {
+        PositionType type = trade.getDirection() == Direction.BUY ? PositionType.SHORT : PositionType.LONG;
+        int remaining = trade.getVolume();
+        for (Position position : positions) {
+            if (remaining == 0 || !trade.getSymbol().equals(position.getSymbol())
+                || type != position.getPositionType() || position.getVolume() <= 0) {
+                continue;
+            }
+            int closed = Math.min(position.getVolume(), remaining);
+            position.setVolume(position.getVolume() - closed);
+            int todayClosed = Math.min(position.getTdVolume(), closed);
+            position.setTdVolume(position.getTdVolume() - todayClosed);
+            remaining -= closed;
+        }
+        int detailRemaining = trade.getVolume();
+        for (PositionDetail detail : positionDetails) {
+            if (detailRemaining == 0 || !trade.getSymbol().equals(detail.getSymbol())
+                || type != detail.getPositionType() || detail.getVolume() <= 0) {
+                continue;
+            }
+            int closed = Math.min(detail.getVolume(), detailRemaining);
+            detail.setVolume(detail.getVolume() - closed);
+            detailRemaining -= closed;
+        }
+        if (remaining > 0) {
+            log.error("confirmed close exceeds cached position, symbol={}, type={}, fillVolume={}, missing={}",
+                trade.getSymbol(), type, trade.getVolume(), remaining);
+        }
+    }
+
+    private static Position copyPosition(Position source) {
+        return Position.builder().symbol(source.getSymbol()).exchange(source.getExchange())
+            .positionType(source.getPositionType()).volume(source.getVolume()).tdVolume(source.getTdVolume())
+            .ydVolume(source.getYdVolume()).price(source.getPrice()).pnl(source.getPnl()).build();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static PositionDetail copyPositionDetail(PositionDetail source) {
+        return PositionDetail.builder().symbol(source.getSymbol()).exchange(source.getExchange())
+            .positionType(source.getPositionType()).openDate(source.getOpenDate()).tradeId(source.getTradeId())
+            .volume(source.getVolume()).openPrice(source.getOpenPrice()).tradingDay(source.getTradingDay()).build();
+    }
 }

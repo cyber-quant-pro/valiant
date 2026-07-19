@@ -35,6 +35,8 @@ public class AppManagementLifecycleTest {
     private String oldUserHome;
     private String oldPort;
     private String oldToken;
+    private String oldApplicationId;
+    private String oldInstanceId;
     private App app;
 
     @Before
@@ -42,6 +44,8 @@ public class AppManagementLifecycleTest {
         oldUserHome = System.getProperty("user.home");
         oldPort = System.getProperty("valiant.management.port");
         oldToken = System.getProperty("valiant.management.token");
+        oldApplicationId = System.getProperty("valiant.application.id");
+        oldInstanceId = System.getProperty("valiant.instance.id");
         System.setProperty("user.home", temporaryFolder.newFolder("home").getAbsolutePath());
         System.setProperty("valiant.management.port", "0");
         System.setProperty("valiant.management.token", TOKEN);
@@ -55,6 +59,20 @@ public class AppManagementLifecycleTest {
         restore("user.home", oldUserHome);
         restore("valiant.management.port", oldPort);
         restore("valiant.management.token", oldToken);
+        restore("valiant.application.id", oldApplicationId);
+        restore("valiant.instance.id", oldInstanceId);
+    }
+
+    @Test
+    public void configuredApplicationAndInstanceIdentityIsUsedForHealthAndConfigIsolation() throws Exception {
+        System.setProperty("valiant.application.id", "sar");
+        System.setProperty("valiant.instance.id", "sar-live");
+        app = App.useConfig("legacy-bootstrap-name", template(lifecycleConfig()));
+
+        assertEquals("sar", app.runtimeHealth().applicationId());
+        assertEquals("sar-live", app.runtimeHealth().instanceId());
+        assertTrue(Files.exists(Path.of(System.getProperty("user.home"), ".valiant", "instance", "sar-live",
+            "config", "appConfig.json")));
     }
 
     @Test

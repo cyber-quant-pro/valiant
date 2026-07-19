@@ -8,6 +8,8 @@ import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.tool.Dispatcher;
 import com.cyberquant.valiant.tool.RenkoDispatcher;
 import com.cyberquant.valiant.type.Tick;
+import com.cyberquant.valiant.type.Order;
+import com.cyberquant.valiant.type.Trade;
 import com.cyberquant.valiant.utils.SymbolUtils;
 import com.google.common.collect.Lists;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
@@ -32,6 +34,8 @@ import static com.cyberquant.valiant.utils.RequestUtils.*;
 public class MdApi implements LifeCycle {
 
     private static final int REGISTER_FRONT_REQ_ID = -2000;
+
+    private static final int USER_LOGIN_REQ_ID = -2003;
 
     private static final int USER_LOGOUT_REQ_ID = -2004;
 
@@ -242,6 +246,11 @@ public class MdApi implements LifeCycle {
         return shutdownCompletion;
     }
 
+    public String getTradingDay() {
+        CThostFtdcMdApi currentApi = api;
+        return currentApi == null ? null : currentApi.GetTradingDay();
+    }
+
     public CompletableFuture<Void> registerFront() {
         CTPRequest req = reqId -> {
             String mdAddress = connectInfo.getString("mdAddress");
@@ -259,7 +268,7 @@ public class MdApi implements LifeCycle {
         req.setUserID(connectInfo.getString("userId"));
         req.setBrokerID(connectInfo.getString("brokerId"));
         req.setPassword(connectInfo.getString("password"));
-        int requestId = nextId();
+        int requestId = USER_LOGIN_REQ_ID;
         activeLoginRequestId.set(requestId);
         CompletableFuture<Void> login = run(id -> api.ReqUserLogin(req, id), requestId);
         login.whenComplete((ignored, throwable) -> activeLoginRequestId.compareAndSet(requestId, 0));
@@ -444,6 +453,26 @@ public class MdApi implements LifeCycle {
             throw new IllegalStateException("opening position is blocked because market data is not ready");
         }
         return dispatcher.executeIfHealthy(submitter);
+    }
+
+    public synchronized boolean isStrategyDispatchReady() {
+        return dispatcher != null;
+    }
+
+    public void dispatch(Order order) {
+        Dispatcher currentDispatcher = dispatcher;
+        if (currentDispatcher == null) {
+            throw new IllegalStateException("strategy dispatcher is not ready");
+        }
+        currentDispatcher.dispatch(order);
+    }
+
+    public void dispatch(Trade trade) {
+        Dispatcher currentDispatcher = dispatcher;
+        if (currentDispatcher == null) {
+            throw new IllegalStateException("strategy dispatcher is not ready");
+        }
+        currentDispatcher.dispatch(trade);
     }
 
     /**
@@ -758,7 +787,17 @@ public class MdApi implements LifeCycle {
         @Override
         public void OnRspUserLogin(CThostFtdcRspUserLoginField pRspUserLogin, CThostFtdcRspInfoField pRspInfo, int nRequestID, boolean bIsLast) {
             LoggingContext.activateBase();
-            boolean handled = handleResponseIfPending(pRspUserLogin, pRspInfo, nRequestID, bIsLast);
+            int pendingRequestId = nRequestID == 0 ? activeLoginRequestId.get() : nRequestID;
+            int errorId = pRspInfo == null ? 0 : pRspInfo.getErrorID();
+            if (errorId != 0) {
+                log.error("market data login rejected, requestId={}, pendingRequestId={}, errorId={}, errorMsg={}",
+                    nRequestID, pendingRequestId, errorId, pRspInfo.getErrorMsg());
+            } else {
+                log.info("market data login response, requestId={}, pendingRequestId={}, errorId=0, isLast={}",
+                    nRequestID, pendingRequestId, bIsLast);
+            }
+            boolean handled = pendingRequestId != 0
+                && handleResponseIfPending(pRspUserLogin, pRspInfo, pendingRequestId, bIsLast);
             synchronized (MdApi.this) {
                 boolean loginState = connectionState == ConnectionState.CONNECTED
                     || connectionState == ConnectionState.RECOVERING;
@@ -789,8 +828,8 @@ public class MdApi implements LifeCycle {
                     RuntimeException failure = new RuntimeException("market data subscription rejected, symbol="
                         + symbol + ", errorId=" + pRspInfo.getErrorID() + ", errorMsg=" + pRspInfo.getErrorMsg());
                     pending.completion().completeExceptionally(failure);
-                    log.error("market data subscription rejected, symbol={}, errorId={}", symbol,
-                        pRspInfo.getErrorID(), failure);
+                    log.error("market data subscription rejected, symbol={}, errorId={}, errorMsg={}", symbol,
+                        pRspInfo.getErrorID(), pRspInfo.getErrorMsg());
                     return;
                 }
                 if (bIsLast) {
@@ -821,9 +860,12 @@ public class MdApi implements LifeCycle {
                     return;
                 }
                 if (pRspInfo != null && pRspInfo.getErrorID() != 0) {
-                    pending.completion().completeExceptionally(new RuntimeException(
+                    RuntimeException failure = new RuntimeException(
                         "market data unsubscription rejected, symbol=" + symbol + ", errorId="
-                            + pRspInfo.getErrorID() + ", errorMsg=" + pRspInfo.getErrorMsg()));
+                            + pRspInfo.getErrorID() + ", errorMsg=" + pRspInfo.getErrorMsg());
+                    pending.completion().completeExceptionally(failure);
+                    log.error("market data unsubscription rejected, symbol={}, errorId={}, errorMsg={}", symbol,
+                        pRspInfo.getErrorID(), pRspInfo.getErrorMsg());
                 } else if (bIsLast) {
                     pending.completion().complete(null);
                 }

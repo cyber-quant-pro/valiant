@@ -89,7 +89,9 @@ public final class RuntimeHealthService {
         if (current.lifecycleStatus() != LifecycleStatus.ACTIVE) {
             return;
         }
-        baseReason = normalizeReason(reason);
+        if (current.strategyStatus() != StrategyStatus.ERROR) {
+            baseReason = normalizeReason(reason);
+        }
         publish(current.storedConfigVersion(), current.strategyStatus(), current.lifecycleStatus(),
             Objects.requireNonNull(marketDataStatus, "marketDataStatus"));
     }

@@ -6,7 +6,11 @@ import com.cyberquant.valiant.Strategy;
 import com.cyberquant.valiant.type.Bar;
 import com.cyberquant.valiant.type.BarType;
 import com.cyberquant.valiant.type.Exchange;
+import com.cyberquant.valiant.type.Direction;
+import com.cyberquant.valiant.type.Offset;
+import com.cyberquant.valiant.type.Order;
 import com.cyberquant.valiant.type.Tick;
+import com.cyberquant.valiant.type.Trade;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
@@ -114,6 +118,44 @@ public class DispatcherTest {
         } finally {
             releaseTick.countDown();
             tickCaller.shutdownNow();
+            dispatcher.destroy();
+        }
+    }
+
+    @Test
+    public void tickOrderAndTradeUseSameStrategyFifo() throws Exception {
+        List<String> callbacks = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch completed = new CountDownLatch(3);
+        Strategy strategy = new Strategy() {
+            @Override
+            public void onTick(Tick tick) {
+                callbacks.add("tick");
+                completed.countDown();
+            }
+
+            @Override
+            public void onOrder(Order order) {
+                callbacks.add("order:" + order.getOrderRef());
+                completed.countDown();
+            }
+
+            @Override
+            public void onTrade(Trade trade) {
+                callbacks.add("trade:" + trade.getTradeId());
+                completed.countDown();
+            }
+        };
+        Dispatcher dispatcher = dispatcherWithExecutor(List.of(strategy));
+        try {
+            dispatcher.dispatch(tick("FG509", LocalDateTime.now(), 100, 10));
+            dispatcher.dispatch(Order.builder().orderRef("11").symbol("FG509").exchange(Exchange.CZCE)
+                .direction(Direction.BUY).offset(Offset.OPEN).volume(1).build());
+            dispatcher.dispatch(Trade.builder().orderRef("11").tradeId("T1").symbol("FG509")
+                .exchange(Exchange.CZCE).direction(Direction.BUY).offset(Offset.OPEN).volume(1).build());
+
+            assertTrue(completed.await(2, TimeUnit.SECONDS));
+            assertEquals(List.of("tick", "order:11", "trade:T1"), callbacks);
+        } finally {
             dispatcher.destroy();
         }
     }

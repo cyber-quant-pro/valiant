@@ -22,6 +22,9 @@ import static com.cyberquant.valiant.Constants.OFFSET_TYPE_MAP;
 @Slf4j
 public class Trade {
 
+    /** CTP client order reference used to correlate a fill with its submission. */
+    private String orderRef;
+
     private String localOrderId;
 
     private String orderId;
@@ -46,6 +49,7 @@ public class Trade {
 
     public Trade(JSONObject data){
         try{
+            orderRef = data.getString("orderRef");
             localOrderId = data.getString("orderLocalID");
             orderId = data.getString("orderSysID");
             tradeId = data.getString("tradeID");
@@ -61,6 +65,26 @@ public class Trade {
             log.error("event={} model=Trade", LogEvents.MODEL_PARSE_FAILED, e);
         }
 
+    }
+
+    public static Trade copyOf(Trade source) {
+        if (source == null) {
+            return null;
+        }
+        return Trade.builder()
+                .orderRef(source.orderRef)
+                .localOrderId(source.localOrderId)
+                .orderId(source.orderId)
+                .tradeId(source.tradeId)
+                .symbol(source.symbol)
+                .exchange(source.exchange)
+                .direction(source.direction)
+                .offset(source.offset)
+                .price(source.price)
+                .volume(source.volume)
+                .time(source.time)
+                .isLocal(source.isLocal)
+                .build();
     }
 
 }

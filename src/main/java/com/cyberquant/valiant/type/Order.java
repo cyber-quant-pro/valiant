@@ -22,6 +22,9 @@ import static com.cyberquant.valiant.Constants.*;
 @Slf4j
 public class Order {
 
+    /** CTP client order reference, unique within the current trading session. */
+    private String orderRef;
+
     private String localOrderId;
 
     private String symbol;
@@ -60,6 +63,7 @@ public class Order {
     public Order(JSONObject data){
 
         try{
+            orderRef = data.getString("orderRef");
             localOrderId = data.getString("orderLocalID");
             symbol = data.getString("instrumentID");
             exchange = Exchange.valueOf(data.getString("exchangeID"));
@@ -86,6 +90,30 @@ public class Order {
 
 
 
+    }
+
+    public static Order copyOf(Order source) {
+        if (source == null) {
+            return null;
+        }
+        return Order.builder()
+                .orderRef(source.orderRef)
+                .localOrderId(source.localOrderId)
+                .symbol(source.symbol)
+                .exchange(source.exchange)
+                .orderId(source.orderId)
+                .orderType(source.orderType)
+                .direction(source.direction)
+                .offset(source.offset)
+                .price(source.price)
+                .volume(source.volume)
+                .traded(source.traded)
+                .status(source.status)
+                .statusMsg(source.statusMsg)
+                .time(source.time)
+                .updateTime(source.updateTime)
+                .isLocal(source.isLocal)
+                .build();
     }
 
 

@@ -12,6 +12,7 @@ import org.apache.commons.lang3.StringUtils;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
+import java.util.concurrent.CompletableFuture;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.*;
 
@@ -264,6 +265,36 @@ public class TestAction extends Action {
     public void cancel(String orderId, String localSymbol) {
         // 即时成交无需取消
         log.info("cancel:tradingDay={},orderId={},localSymbol={}", App.instance().tradingDay(), orderId, localSymbol);
+    }
+
+    @Override
+    public synchronized OrderHandle submitOpenLong(String localSymbol, double price, int volume, String orderRef) {
+        createTrade(localSymbol, price, volume, Direction.BUY, Offset.OPEN);
+        return new OrderHandle(orderRef, CompletableFuture.completedFuture(null));
+    }
+
+    @Override
+    public synchronized OrderHandle submitOpenShort(String localSymbol, double price, int volume, String orderRef) {
+        createTrade(localSymbol, price, volume, Direction.SELL, Offset.OPEN);
+        return new OrderHandle(orderRef, CompletableFuture.completedFuture(null));
+    }
+
+    @Override
+    public synchronized OrderHandle submitCloseShort(String localSymbol, double price, int volume, String orderRef) {
+        createTrade(localSymbol, price, volume, Direction.BUY, Offset.CLOSE);
+        return new OrderHandle(orderRef, CompletableFuture.completedFuture(null));
+    }
+
+    @Override
+    public synchronized OrderHandle submitCloseLong(String localSymbol, double price, int volume, String orderRef) {
+        createTrade(localSymbol, price, volume, Direction.SELL, Offset.CLOSE);
+        return new OrderHandle(orderRef, CompletableFuture.completedFuture(null));
+    }
+
+    @Override
+    public CompletableFuture<Void> submitCancel(String orderId, String localSymbol) {
+        cancel(orderId, localSymbol);
+        return CompletableFuture.completedFuture(null);
     }
 
     @Override

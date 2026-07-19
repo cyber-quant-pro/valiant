@@ -15,14 +15,23 @@ import static org.junit.Assert.fail;
 
 public class RequestUtilsTest {
 
+    private String oldRequestTimeout;
+
     @Before
     public void setUp() {
+        oldRequestTimeout = System.getProperty("valiant.ctp.request.timeoutSeconds");
+        System.setProperty("valiant.ctp.request.timeoutSeconds", "1");
         RequestUtils.clearPendingRequests();
     }
 
     @After
     public void tearDown() {
         RequestUtils.clearPendingRequests();
+        if (oldRequestTimeout == null) {
+            System.clearProperty("valiant.ctp.request.timeoutSeconds");
+        } else {
+            System.setProperty("valiant.ctp.request.timeoutSeconds", oldRequestTimeout);
+        }
     }
 
     @Test
@@ -72,7 +81,7 @@ public class RequestUtilsTest {
         CompletableFuture<String> future = RequestUtils.call(ignored -> 0, requestId);
 
         try {
-            future.get(6, TimeUnit.SECONDS);
+            future.get(2, TimeUnit.SECONDS);
             fail("request should time out");
         } catch (ExecutionException expected) {
             assertTrue(expected.getCause() instanceof TimeoutException);
