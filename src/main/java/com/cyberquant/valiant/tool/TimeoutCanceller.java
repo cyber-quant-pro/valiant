@@ -135,7 +135,7 @@ public class TimeoutCanceller implements LifeCycle {
             String.valueOf(ctp4jConstants.THOST_FTDC_D_Buy)) ? Direction.BUY : Direction.SELL;
         Offset offset = Objects.equals(order.getString("combOffsetFlag"),
             String.valueOf(ctp4jConstants.THOST_FTDC_OF_Open)) ? Offset.OPEN : Offset.CLOSE;
-        PostUtils.orderFail(localSymbol, offset, direction, order.getIntValue("volumeTotalOriginal"),
+        PostUtils.orderTimeout(localSymbol, offset, direction, order.getIntValue("volumeTotalOriginal"),
             "订单超时未成交，正在持续撤单");
     }
 }

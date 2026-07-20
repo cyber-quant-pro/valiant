@@ -98,13 +98,13 @@ public class Action {
     public synchronized OrderHandle submitOpenLong(String localSymbol, double price, int volume) {
         requirePositiveVolume(volume);
         ensureTradingReadyForOpen(localSymbol);
-        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, true);
+        return requireTradingApi("open position").submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, true);
     }
 
     public synchronized OrderHandle submitOpenLong(String localSymbol, double price, int volume, String orderRef) {
         requirePositiveVolume(volume);
         ensureTradingReadyForOpen(localSymbol);
-        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, true, orderRef);
+        return requireTradingApi("open position").submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, true, orderRef);
     }
 
     /**
@@ -137,13 +137,13 @@ public class Action {
     public synchronized OrderHandle submitOpenShort(String localSymbol, double price, int volume) {
         requirePositiveVolume(volume);
         ensureTradingReadyForOpen(localSymbol);
-        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, true);
+        return requireTradingApi("open position").submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, true);
     }
 
     public synchronized OrderHandle submitOpenShort(String localSymbol, double price, int volume, String orderRef) {
         requirePositiveVolume(volume);
         ensureTradingReadyForOpen(localSymbol);
-        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, true, orderRef);
+        return requireTradingApi("open position").submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, true, orderRef);
     }
 
     /**
@@ -173,6 +173,33 @@ public class Action {
         }
     }
 
+    /**
+     * Fails before issuing a CTP request when the trading front is unavailable.
+     * This avoids mapping a dormant session's CTP -1 result to a misleading
+     * generic network connection failure.
+     */
+    private TdApi requireTradingApi(String operation) {
+        if (tdApi == null) {
+            throw new IllegalStateException(operation + " is unavailable because the trading API is disabled");
+        }
+        TdApi.TradingHealthSnapshot health = tdApi.healthSnapshot();
+        if (!health.ready()) {
+            throw new IllegalStateException(operation + " is unavailable because the trading API is not ready: " + health);
+        }
+        return tdApi;
+    }
+
+    private TdApi requireTradingSession(String operation) {
+        if (tdApi == null) {
+            throw new IllegalStateException(operation + " is unavailable because the trading API is disabled");
+        }
+        if (!tdApi.isSessionReady()) {
+            throw new IllegalStateException(operation + " is unavailable because the trading session is not ready: "
+                + tdApi.healthSnapshot());
+        }
+        return tdApi;
+    }
+
     private static void requirePositiveVolume(int volume) {
         if (volume <= 0) {
             throw new IllegalArgumentException("volume must be positive");
@@ -197,12 +224,12 @@ public class Action {
 
     public synchronized OrderHandle submitCloseShort(String localSymbol, double price, int volume) {
         requirePositiveVolume(volume);
-        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, false);
+        return requireTradingApi("close position").submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, false);
     }
 
     public synchronized OrderHandle submitCloseShort(String localSymbol, double price, int volume, String orderRef) {
         requirePositiveVolume(volume);
-        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, false, orderRef);
+        return requireTradingApi("close position").submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, false, orderRef);
     }
 
     /**
@@ -235,12 +262,12 @@ public class Action {
 
     public synchronized OrderHandle submitCloseLong(String localSymbol, double price, int volume) {
         requirePositiveVolume(volume);
-        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, false);
+        return requireTradingApi("close position").submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, false);
     }
 
     public synchronized OrderHandle submitCloseLong(String localSymbol, double price, int volume, String orderRef) {
         requirePositiveVolume(volume);
-        return tdApi.submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, false, orderRef);
+        return requireTradingApi("close position").submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, false, orderRef);
     }
 
     /** Reserve a CTP OrderRef so the strategy can durably record intent before sending the order. */
@@ -357,7 +384,7 @@ public class Action {
         if (StringUtils.isBlank(orderId)) {
             throw new IllegalArgumentException("exchange order id is blank");
         }
-        return this.tdApi.orderCancel(orderId, exchange(localSymbol), symbol(localSymbol))
+        return requireTradingApi("cancel order").orderCancel(orderId, exchange(localSymbol), symbol(localSymbol))
             .thenApply(ignored -> null);
     }
 
@@ -369,7 +396,7 @@ public class Action {
         List<Order> needCancelOrders = orders.stream().filter(o -> o.getStatus() != null
             && o.getStatus().isQueueing()).toList();
         for (Order order : needCancelOrders) {
-            this.tdApi.orderCancel(order.getOrderId(), order.getExchange().name(), order.getSymbol());
+            requireTradingApi("cancel order").orderCancel(order.getOrderId(), order.getExchange().name(), order.getSymbol());
         }
         log.info("cancelAll:tradingDay={},orderCount={}", App.instance().tradingDay(), needCancelOrders.size());
     }
@@ -380,7 +407,7 @@ public class Action {
      * @return 返回当前账户信息，包含权益/保证金占用/可用余额
      */
     public synchronized Account queryAccount() {
-        String res = justDoCall(this.tdApi.qryTradingAccount());
+        String res = justDoCall(requireTradingSession("query account").qryTradingAccount());
         if (StringUtils.isBlank(res)) {
             return null;
         }
@@ -397,7 +424,7 @@ public class Action {
      * @return 符合条件的报单信息
      */
     public synchronized List<Order> queryOrder(String localSymbol, LocalDateTime from, LocalDateTime to) {
-        String res = justDoCall(this.tdApi.qryOrder(symbol(localSymbol), null, null));
+        String res = justDoCall(requireTradingSession("query order").qryOrder(symbol(localSymbol), null, null));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return Lists.newArrayList();
         }
@@ -411,7 +438,7 @@ public class Action {
     }
 
     public synchronized Order queryOrder(String orderId){
-        String res = justDoCall(this.tdApi.qryOrder(orderId));
+        String res = justDoCall(requireTradingSession("query order").qryOrder(orderId));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return null;
         }
@@ -438,7 +465,7 @@ public class Action {
      * @return 符合条件的成交信息
      */
     public synchronized List<Trade> queryTrade(String localSymbol, LocalDateTime from, LocalDateTime to) {
-        String res = justDoCall(this.tdApi.qryTrade(symbol(localSymbol), TimeUtils.formatDate(from), TimeUtils.formatDate(to)));
+        String res = justDoCall(requireTradingSession("query trade").qryTrade(symbol(localSymbol), TimeUtils.formatDate(from), TimeUtils.formatDate(to)));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return Lists.newArrayList();
         }
@@ -458,7 +485,7 @@ public class Action {
      * @return 符合条件的持仓信息
      */
     public synchronized List<Position> queryPosition(String localSymbol) {
-        String res = justDoCall(this.tdApi.qryInvestorPosition(symbol(localSymbol)));
+        String res = justDoCall(requireTradingSession("query position").qryInvestorPosition(symbol(localSymbol)));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return Lists.newArrayList();
         }
@@ -474,7 +501,7 @@ public class Action {
     }
 
     public synchronized List<PositionDetail> queryPositionDetail(String localSymbol) {
-        String res = justDoCall(this.tdApi.qryInvestorPositionDetail(symbol(localSymbol)));
+        String res = justDoCall(requireTradingSession("query position detail").qryInvestorPositionDetail(symbol(localSymbol)));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return Lists.newArrayList();
         }

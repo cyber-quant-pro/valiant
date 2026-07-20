@@ -235,7 +235,7 @@ public class TdApi implements LifeCycle {
     boolean enqueueOrderFailureNotification(String localSymbol, Offset offset, Direction direction, int volume,
         String reason) {
         try {
-            orderNotificationExecutor.execute(() -> PostUtils.orderFail(localSymbol, offset, direction, volume,
+            orderNotificationExecutor.execute(() -> PostUtils.orderRejected(localSymbol, offset, direction, volume,
                 reason));
             return true;
         } catch (RejectedExecutionException e) {
@@ -366,6 +366,15 @@ public class TdApi implements LifeCycle {
 
     public synchronized boolean isTradingReady() {
         return tradingState == TradingState.READY && strategyDispatchReady;
+    }
+
+    /**
+     * Returns whether login, settlement confirmation and broker reconciliation have completed.
+     * Read-only broker queries are valid at this point even though strategy callback dispatch and
+     * order submission remain disabled until the rest of the application has initialized.
+     */
+    public synchronized boolean isSessionReady() {
+        return tradingState == TradingState.READY;
     }
 
     public synchronized int executeWithTradingGuard(boolean open, String symbol,
@@ -944,6 +953,7 @@ public class TdApi implements LifeCycle {
             pauseStrategyDispatch();
             transitionTo(TradingState.DISCONNECTED, "trading front disconnected: " + nReason);
             log.warn("event={} callback=OnFrontDisconnected reason={}", LogEvents.CTP_CALLBACK, nReason);
+            PostUtils.tradingDisconnected("CTP 回调原因码 " + nReason);
         }
 
         @Override
@@ -1072,6 +1082,7 @@ public class TdApi implements LifeCycle {
             if (deliveredTradeKeys.add(key)) {
                 log.debug("event={} callback=OnRtnTrade tradeId={} orderRef={}", LogEvents.CTP_CALLBACK,
                     trade.getTradeId(), trade.getOrderRef());
+                PostUtils.trade(trade);
                 publishStrategyEvent(StrategyEvent.trade(trade, tradeEventSequence.incrementAndGet()));
             } else {
                 log.debug("ignore duplicate trade callback,tradeKey={}", key);

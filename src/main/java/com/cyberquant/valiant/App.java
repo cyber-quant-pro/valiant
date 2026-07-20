@@ -11,6 +11,8 @@ import com.cyberquant.valiant.management.ConfigSchemaProvider;
 import com.cyberquant.valiant.management.ConfigSnapshot;
 import com.cyberquant.valiant.management.ConfigStore;
 import com.cyberquant.valiant.management.ConfigStore.ConfigStoreException;
+import com.cyberquant.valiant.management.ConfigValidationResult;
+import com.cyberquant.valiant.management.ConfigValidationResult.ConfigValidationError;
 import com.cyberquant.valiant.management.ConfigValidator;
 import com.cyberquant.valiant.management.ManagementWebApi;
 import com.cyberquant.valiant.management.RuntimeHealthService;
@@ -93,6 +95,8 @@ public class App implements LifeCycle{
 
     private final AutoScheduler autoScheduler;
 
+    private final WebhookNotifier webhookNotifier;
+
     private String name;
 
     private LocalDateTime tradingDay;
@@ -108,6 +112,7 @@ public class App implements LifeCycle{
             ? ConfigSchemaProvider.objectSchema() : configSchemaProvider;
         this.configBootstrapError = configBootstrapError;
         this.autoScheduler = new AutoScheduler(this);
+        this.webhookNotifier = WebhookNotifier.fromConfig(name, config);
         String applicationId = configuredIdentity("valiant.application.id", "VALIANT_APPLICATION_ID", name);
         String instanceId = configuredIdentity("valiant.instance.id", "VALIANT_INSTANCE_ID", name);
         LoggingContext.initialize(applicationId, instanceId);
@@ -172,7 +177,8 @@ public class App implements LifeCycle{
             throw new IllegalArgumentException("app name is null");
         }
         ConfigStore store = ConfigStore.forApplication(
-            configuredIdentity("valiant.instance.id", "VALIANT_INSTANCE_ID", name), validator);
+            configuredIdentity("valiant.instance.id", "VALIANT_INSTANCE_ID", name),
+            validatorWithPlatformRules(validator));
         JSONObject loadedConfig = new JSONObject();
         String loadedVersion = "unknown";
         String storedVersion = "unknown";
@@ -193,6 +199,27 @@ public class App implements LifeCycle{
         }
         app = new App(name, loadedConfig, store, schemaProvider, loadedVersion, storedVersion, bootstrapError);
         return app;
+    }
+
+    private static ConfigValidator validatorWithPlatformRules(ConfigValidator applicationValidator) {
+        ConfigValidator delegate = applicationValidator == null ? ConfigValidator.acceptingAll() : applicationValidator;
+        return candidate -> {
+            List<ConfigValidationError> errors = new ArrayList<>();
+            if (Boolean.TRUE.equals(candidate.getBoolean("enableWebServer"))) {
+                String token = candidate.getString("webAuthToken");
+                if (token == null || token.length() < 32) {
+                    errors.add(new ConfigValidationError("$.webAuthToken", "WEB_AUTH_TOKEN_TOO_SHORT",
+                        "webAuthToken must contain at least 32 characters when enableWebServer is true"));
+                }
+            }
+            errors.addAll(WebhookNotifier.validateConfiguration(candidate));
+            ConfigValidationResult applicationResult = delegate.validate(candidate);
+            if (applicationResult == null) {
+                throw new IllegalStateException("application config validator returned null");
+            }
+            errors.addAll(applicationResult.errors());
+            return errors.isEmpty() ? ConfigValidationResult.success() : ConfigValidationResult.failure(errors);
+        };
     }
 
     public static App instance(){
@@ -270,6 +297,10 @@ public class App implements LifeCycle{
     public RuntimeHealthSnapshot runtimeHealth() {
         refreshHealthFromMarketData();
         return runtimeHealthService.snapshot();
+    }
+
+    public WebhookNotifier webhookNotifier() {
+        return webhookNotifier;
     }
 
     /** Surface a strategy-owned fail-safe halt to the management health endpoint. */
@@ -402,6 +433,7 @@ public class App implements LifeCycle{
 
         log.info("event={} appName={} lifecycle=ACTIVE", LogEvents.APP_READY, name);
         AuditLog.info(LogEvents.APP_READY, "appName={}", name);
+        PostUtils.lifecycleReady(reportedError == null ? "healthy" : reportedError);
     }
 
     private void defaultExceptionHandler() {
@@ -554,6 +586,7 @@ public class App implements LifeCycle{
         String message = throwable.getMessage();
         String reason = message == null || message.isBlank() ? throwable.getClass().getSimpleName() : message;
         runtimeHealthService.transition(StrategyStatus.ERROR, LifecycleStatus.ERROR, marketDataStatus(), reason);
+        PostUtils.runtimeError("application", reason);
     }
 
     private void refreshHealthFromMarketData() {

@@ -128,6 +128,25 @@ public class AppManagementLifecycleTest {
     }
 
     @Test
+    public void managementValidationRejectsShortTradingWebTokenBeforePersistingConfig() throws Exception {
+        app = App.useConfig("config-validation-app", template(lifecycleConfig()));
+        useRandomManagementPort();
+        app.start();
+
+        URI validateUri = URI.create("http://127.0.0.1:" + app.managementPort() + "/management/config/validate");
+        HttpRequest request = HttpRequest.newBuilder(validateUri)
+            .header("Authorization", "Bearer " + TOKEN)
+            .header("Content-Type", "application/json")
+            .header("X-Request-Timestamp", String.valueOf(System.currentTimeMillis()))
+            .POST(HttpRequest.BodyPublishers.ofString("{\"appConfig\":{\"enableWebServer\":true,\"webAuthToken\":\"short\"}}"))
+            .build();
+        JSONObject validation = JSON.parseObject(client.send(request, HttpResponse.BodyHandlers.ofString()).body());
+
+        assertEquals(false, validation.getBooleanValue("valid"));
+        assertEquals("WEB_AUTH_TOKEN_TOO_SHORT", validation.getJSONArray("errors").getJSONObject(0).getString("code"));
+    }
+
+    @Test
     public void strategyInitializationFailureRemainsVisibleThroughManagementHealth() throws Exception {
         app = App.useConfig("failed-strategy-app", template(lifecycleConfig()));
         useRandomManagementPort();
