@@ -4,7 +4,7 @@
 
   <groupId>com.cyberquant</groupId>
   <artifactId>valiant</artifactId>
-    <version>1.2.52</version>
+    <version>1.2.53</version>
   <packaging>jar</packaging>
 
   <name>valiant</name>
@@ -85,7 +85,7 @@
     <dependency>
       <groupId>com.cyberquant</groupId>
       <artifactId>gallant</artifactId>
-      <version>1.0.17</version>
+      <version>1.0.18</version>
     </dependency>
 
 
