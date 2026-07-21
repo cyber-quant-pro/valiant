@@ -22,6 +22,8 @@ import java.util.stream.Stream;
 @Slf4j
 public class FileUtils {
 
+    private static final String CURRENT_BAR_HEADER = "tradingDay,time,open,high,low,close,volume,turnover,openInterest,cumulativeVolume,cumulativeTurnover,newOpenInterest";
+
     private static final String DEFAULT_BAR_HEADER = "tradingDay,time,open,high,low,close,volume,openInterest,cumulativeVolume,newOpenInterest"; // 默认表头
 
 
@@ -54,7 +56,8 @@ public class FileUtils {
         List<Bar> bars = Lists.newArrayList();
         try (BufferedReader reader = Files.newBufferedReader(path)) {
             String header = reader.readLine();
-            if (!StringUtils.equals(header, DEFAULT_BAR_HEADER)) {
+            if (!StringUtils.equals(header, CURRENT_BAR_HEADER)
+                && !StringUtils.equals(header, DEFAULT_BAR_HEADER)) {
                 throw new IllegalStateException("unexpected bar header: " + header);
             }
             String line;
@@ -152,7 +155,7 @@ public class FileUtils {
                 : new StandardOpenOption[] {StandardOpenOption.CREATE, StandardOpenOption.APPEND};
         try (PrintWriter writer = new PrintWriter(Files.newOutputStream(path, options))) {
             if (!fileExists) {
-                writer.println(DEFAULT_BAR_HEADER);
+                writer.println(CURRENT_BAR_HEADER);
             }
             writer.println(lineOf(bar));
             if (writer.checkError()) {
@@ -177,7 +180,7 @@ public class FileUtils {
                 Files.createDirectories(path.getParent());
             }
             PrintWriter writer = new PrintWriter(Files.newOutputStream(path));
-            writer.println(DEFAULT_BAR_HEADER);
+            writer.println(CURRENT_BAR_HEADER);
             for (Bar bar : bars) {
                 writer.println(lineOf(bar));
             }
@@ -204,7 +207,7 @@ public class FileUtils {
         List<Bar> bars = Lists.newArrayList();
         try (BufferedReader reader = Files.newBufferedReader(path)) {
             String prevHeader = reader.readLine();
-            if(StringUtils.equals(prevHeader, DEFAULT_BAR_HEADER)) {
+            if(StringUtils.equals(prevHeader, CURRENT_BAR_HEADER)) {
                 return;
             }
 
@@ -227,7 +230,7 @@ public class FileUtils {
 
         //重写
         try (PrintWriter writer = new PrintWriter(Files.newOutputStream(path))) {
-            writer.println(DEFAULT_BAR_HEADER);
+            writer.println(CURRENT_BAR_HEADER);
             for (Bar bar : bars) {
                 writer.println(lineOf(bar));
             }
@@ -261,7 +264,7 @@ public class FileUtils {
     }
 
     private static String lineOf(Bar bar){
-        return lineOf(bar,DEFAULT_BAR_HEADER);
+        return lineOf(bar,CURRENT_BAR_HEADER);
     }
 
     private static String lineOf(Bar bar,String header){
@@ -314,8 +317,11 @@ public class FileUtils {
         bar.setLow(Optional.ofNullable(obj.get("low")).map(Double::parseDouble).orElse(0D));
         bar.setClose(Optional.ofNullable(obj.get("close")).map(Double::parseDouble).orElse(0D));
         bar.setVolume(Optional.ofNullable(obj.get("volume")).map(Double::parseDouble).map(Double::intValue).orElse(0));
+        bar.setTurnover(Optional.ofNullable(obj.get("turnover")).map(Double::parseDouble).orElse(0D));
+        bar.setTurnoverAvailable(obj.containsKey("turnover") && obj.get("turnover") != null);
         bar.setOpenInterest(Optional.ofNullable(obj.get("openInterest")).map(Double::parseDouble).map(Double::intValue).orElse(0));
         bar.setCumulativeVolume(Optional.ofNullable(obj.get("cumulativeVolume")).map(Double::parseDouble).map(Double::intValue).orElse(0));
+        bar.setCumulativeTurnover(Optional.ofNullable(obj.get("cumulativeTurnover")).map(Double::parseDouble).orElse(0D));
         bar.setNewOpenInterest(Optional.ofNullable(obj.get("newOpenInterest")).map(Double::parseDouble).map(Double::intValue).orElse(0));
 
         bar.setSymbol(SymbolUtils.symbol(localSymbol));
@@ -332,11 +338,13 @@ public class FileUtils {
             throw new IllegalArgumentException("bar identity is incomplete");
         }
         if (!Double.isFinite(bar.getOpen()) || !Double.isFinite(bar.getHigh()) || !Double.isFinite(bar.getLow())
-            || !Double.isFinite(bar.getClose())) {
+            || !Double.isFinite(bar.getClose()) || !Double.isFinite(bar.getTurnover())
+            || !Double.isFinite(bar.getCumulativeTurnover())) {
             throw new IllegalArgumentException("bar contains non-finite price");
         }
         if (bar.getHigh() < Math.max(bar.getOpen(), bar.getClose())
-            || bar.getLow() > Math.min(bar.getOpen(), bar.getClose()) || bar.getVolume() < 0) {
+            || bar.getLow() > Math.min(bar.getOpen(), bar.getClose()) || bar.getVolume() < 0
+            || bar.getTurnover() < 0 || bar.getCumulativeTurnover() < 0) {
             throw new IllegalArgumentException("bar invariant violated");
         }
     }

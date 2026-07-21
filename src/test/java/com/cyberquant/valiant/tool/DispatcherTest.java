@@ -294,9 +294,12 @@ public class DispatcherTest {
         LocalDateTime minute = LocalDateTime.of(2026, 7, 16, 10, 59);
         Tick first = tick("FG509", minute.withSecond(1), 100, 10);
         first.setPrevVolume(7);
+        first.setPrevTurnover(7_000D);
+        first.setTurnover(10_000D);
         first.setPrevOpenInterest(90);
         first.setOpenInterest(100);
         Tick last = tick("FG509", minute.withSecond(59), 105, 15);
+        last.setTurnover(16_500D);
         last.setOpenInterest(103);
 
         Bar bar = dispatcher.buildBar(List.of(first, last), minute);
@@ -306,6 +309,8 @@ public class DispatcherTest {
         assertEquals(100.0, bar.getOpen(), 0.0);
         assertEquals(105.0, bar.getClose(), 0.0);
         assertEquals(8, bar.getVolume());
+        assertEquals(9_500D, bar.getTurnover(), 0D);
+        assertEquals(16_500D, bar.getCumulativeTurnover(), 0D);
         assertEquals(13, bar.getNewOpenInterest());
     }
 
@@ -319,6 +324,32 @@ public class DispatcherTest {
         List<Bar> selected = Dispatcher.barsInWindow(bars, start, end);
 
         assertEquals(List.of("at-start", "inside"), selected.stream().map(Bar::getSymbol).toList());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void legacyRestoredBarDoesNotOverrideFreshTickTurnoverBaseline() throws Exception {
+        Dispatcher dispatcher = dispatcher(List.of());
+        LocalDateTime minute = LocalDateTime.of(2026, 7, 16, 11, 0);
+        Bar legacy = bar("FG509", minute.minusMinutes(1));
+        legacy.setTradingDay("20260716");
+        legacy.setCumulativeTurnover(0D);
+        legacy.setTurnoverAvailable(false);
+        Field field = Dispatcher.class.getDeclaredField("lastMBarMap");
+        field.setAccessible(true);
+        ((Map<String, Bar>) field.get(dispatcher)).put("FG509", legacy);
+        Tick first = tick("FG509", minute.withSecond(1), 100D, 10);
+        first.setPrevVolume(7);
+        first.setPrevTurnover(7_000D);
+        first.setPrevOpenInterest(90);
+        first.setTurnover(10_000D);
+        Tick last = tick("FG509", minute.withSecond(59), 101D, 15);
+        last.setTurnover(16_500D);
+
+        Bar result = dispatcher.buildBar(List.of(first, last), minute);
+
+        assertEquals(9_500D, result.getTurnover(), 0D);
+        assertTrue(result.isTurnoverAvailable());
     }
 
     private static Dispatcher dispatcherWithExecutor(List<Strategy> strategies) throws Exception {

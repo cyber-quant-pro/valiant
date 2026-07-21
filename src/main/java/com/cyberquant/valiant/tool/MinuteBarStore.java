@@ -44,7 +44,9 @@ public final class MinuteBarStore {
 
     private static final int MAGIC = 0x56424D32;
 
-    private static final int FORMAT_VERSION = 2;
+    private static final int FORMAT_VERSION = 3;
+
+    private static final int LEGACY_FORMAT_VERSION = 2;
 
     private static final int CHECKPOINT_MAGIC = 0x56424331;
 
@@ -309,6 +311,9 @@ public final class MinuteBarStore {
                 output.writeDouble(bar.getClose());
                 output.writeInt(bar.getVolume());
                 output.writeInt(bar.getCumulativeVolume());
+                output.writeBoolean(bar.isTurnoverAvailable());
+                output.writeDouble(bar.getTurnover());
+                output.writeDouble(bar.getCumulativeTurnover());
                 output.writeInt(bar.getOpenInterest());
                 output.writeInt(bar.getNewOpenInterest());
             }
@@ -350,7 +355,7 @@ public final class MinuteBarStore {
                 throw new IllegalStateException("invalid minute bar magic: " + path);
             }
             int version = input.readInt();
-            if (version != FORMAT_VERSION) {
+            if (version != FORMAT_VERSION && version != LEGACY_FORMAT_VERSION) {
                 throw new IllegalStateException("unsupported minute bar version " + version + ": " + path);
             }
             int bodyLength = input.readInt();
@@ -369,7 +374,7 @@ public final class MinuteBarStore {
             if (!path.getFileName().toString().endsWith(checksumToken)) {
                 throw new IllegalStateException("minute bar filename checksum mismatch: " + path);
             }
-            return deserializeBatch(body, path);
+            return deserializeBatch(body, path, version);
         } catch (EOFException e) {
             throw new IllegalStateException("truncated minute bar batch: " + path, e);
         } catch (IOException e) {
@@ -379,7 +384,7 @@ public final class MinuteBarStore {
         }
     }
 
-    private static List<Bar> deserializeBatch(byte[] body, Path path) throws IOException {
+    private static List<Bar> deserializeBatch(byte[] body, Path path, int version) throws IOException {
         try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(body))) {
             int count = input.readInt();
             if (count <= 0 || count > MAX_BATCH_BARS) {
@@ -399,6 +404,11 @@ public final class MinuteBarStore {
                 bar.setClose(input.readDouble());
                 bar.setVolume(input.readInt());
                 bar.setCumulativeVolume(input.readInt());
+                if (version >= FORMAT_VERSION) {
+                    bar.setTurnoverAvailable(input.readBoolean());
+                    bar.setTurnover(input.readDouble());
+                    bar.setCumulativeTurnover(input.readDouble());
+                }
                 bar.setOpenInterest(input.readInt());
                 bar.setNewOpenInterest(input.readInt());
                 validateBar(bar);
@@ -480,7 +490,9 @@ public final class MinuteBarStore {
         }
         if (bar.getHigh() < Math.max(bar.getOpen(), bar.getClose())
             || bar.getLow() > Math.min(bar.getOpen(), bar.getClose()) || bar.getVolume() < 0
-            || bar.getCumulativeVolume() < 0) {
+            || bar.getCumulativeVolume() < 0 || !Double.isFinite(bar.getTurnover())
+            || !Double.isFinite(bar.getCumulativeTurnover()) || bar.getTurnover() < 0
+            || bar.getCumulativeTurnover() < 0) {
             throw new IllegalArgumentException("minute bar invariant violated");
         }
     }

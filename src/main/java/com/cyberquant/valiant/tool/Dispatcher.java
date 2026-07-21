@@ -342,10 +342,11 @@ public class Dispatcher implements LifeCycle {
             if (previous != null && previous.getTime().isBefore(tick.getTime())
                 && Objects.equals(previous.getTradingDay(), tick.getTradingDay())) {
                 tick.setPrevVolume(previous.getVolume());
+                tick.setPrevTurnover(previous.getTurnover());
                 tick.setPrevOpenInterest(previous.getOpenInterest());
                 if (ticks.isEmpty()) {
                     tickBaselines.put(new MinuteWindowKey(seriesKey, minute),
-                        new TickBaseline(previous.getVolume(), previous.getOpenInterest()));
+                        new TickBaseline(previous.getVolume(), previous.getTurnover(), previous.getOpenInterest()));
                 }
             }
             lastAcceptedTicks.put(seriesKey, Tick.copyOf(tick));
@@ -608,7 +609,8 @@ public class Dispatcher implements LifeCycle {
             : lastMBarMap.get(sourceTicks.getFirst().getSymbol());
         TickBaseline baseline = sourceTicks != null && !sourceTicks.isEmpty()
             && (sourceTicks.getFirst().getPrevVolume() > 0 || sourceTicks.getFirst().getPrevOpenInterest() > 0)
-            ? new TickBaseline(sourceTicks.getFirst().getPrevVolume(), sourceTicks.getFirst().getPrevOpenInterest())
+            ? new TickBaseline(sourceTicks.getFirst().getPrevVolume(), sourceTicks.getFirst().getPrevTurnover(),
+                sourceTicks.getFirst().getPrevOpenInterest())
             : null;
         return buildBar(sourceTicks, barTime, previous, baseline);
     }
@@ -630,6 +632,11 @@ public class Dispatcher implements LifeCycle {
             throw new IllegalStateException("cumulative volume moved backwards for " + first.getSymbol());
         }
         int previousOpenInterest = baselineOpenInterest(first, previousBar, baseline);
+        double previousTurnover = baselineTurnover(first, previousBar, baseline);
+        double turnover = last.getTurnover() - previousTurnover;
+        if (!Double.isFinite(turnover) || turnover < 0) {
+            throw new IllegalStateException("cumulative turnover moved backwards for " + first.getSymbol());
+        }
 
         Bar bar = new Bar();
         bar.setTradingDay(first.getTradingDay());
@@ -643,6 +650,9 @@ public class Dispatcher implements LifeCycle {
         bar.setLow(ticks.stream().mapToDouble(Tick::getLastPrice).min().orElseThrow());
         bar.setVolume(volume);
         bar.setCumulativeVolume(last.getVolume());
+        bar.setTurnover(turnover);
+        bar.setCumulativeTurnover(last.getTurnover());
+        bar.setTurnoverAvailable(true);
         bar.setOpenInterest(last.getOpenInterest());
         bar.setNewOpenInterest(last.getOpenInterest() - previousOpenInterest);
         return bar;
@@ -660,6 +670,14 @@ public class Dispatcher implements LifeCycle {
             return previousBar.getOpenInterest();
         }
         return baseline == null ? first.getOpenInterest() : baseline.openInterest();
+    }
+
+    private static double baselineTurnover(Tick first, Bar previousBar, TickBaseline baseline) {
+        if (previousBar != null && previousBar.isTurnoverAvailable()
+            && Objects.equals(previousBar.getTradingDay(), first.getTradingDay())) {
+            return previousBar.getCumulativeTurnover();
+        }
+        return baseline == null ? first.getTurnover() : baseline.turnover();
     }
 
     /**
@@ -860,6 +878,9 @@ public class Dispatcher implements LifeCycle {
         bar.setLow(bars.stream().mapToDouble(Bar::getLow).min().orElseThrow());
         bar.setVolume(bars.stream().mapToInt(Bar::getVolume).sum());
         bar.setCumulativeVolume(last.getCumulativeVolume());
+        bar.setTurnover(bars.stream().mapToDouble(Bar::getTurnover).sum());
+        bar.setCumulativeTurnover(last.getCumulativeTurnover());
+        bar.setTurnoverAvailable(bars.stream().allMatch(Bar::isTurnoverAvailable));
         bar.setOpenInterest(last.getOpenInterest());
         bar.setNewOpenInterest(bars.stream().mapToInt(Bar::getNewOpenInterest).sum());
         return bar;
@@ -1693,7 +1714,7 @@ public class Dispatcher implements LifeCycle {
     private record MinuteWindowKey(MinuteSeriesKey seriesKey, LocalDateTime minute) {
     }
 
-    private record TickBaseline(int volume, int openInterest) {
+    private record TickBaseline(int volume, double turnover, int openInterest) {
     }
 
     private record MinuteBatchKey(String tradingDay, LocalDateTime minute) implements Comparable<MinuteBatchKey> {

@@ -53,6 +53,15 @@ public class Bar {
      */
     private int cumulativeVolume;
 
+    /** bar 区间内成交额。 */
+    private double turnover;
+
+    /** 当前交易日累计成交额。 */
+    private double cumulativeTurnover;
+
+    /** 成交额字段是否由真实 Tick 或明确的历史数据提供。 */
+    private boolean turnoverAvailable;
+
     /**
      * 当前持仓量
      */
@@ -94,6 +103,9 @@ public class Bar {
         copy.close = source.close;
         copy.volume = source.volume;
         copy.cumulativeVolume = source.cumulativeVolume;
+        copy.turnover = source.turnover;
+        copy.cumulativeTurnover = source.cumulativeTurnover;
+        copy.turnoverAvailable = source.turnoverAvailable;
         copy.openInterest = source.openInterest;
         copy.newOpenInterest = source.newOpenInterest;
         copy.type = source.type;

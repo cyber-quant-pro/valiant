@@ -63,6 +63,9 @@ public class Tick {
      */
     private int prevVolume = 0;
 
+    /** 上一笔已接受 Tick 的当日累计成交额。 */
+    private double prevTurnover = 0;
+
     /**
      * 上一个tick的持仓量，默认为0
      */
@@ -317,6 +320,7 @@ public class Tick {
             source.askVolume1, source.askVolume2, source.askVolume3, source.askVolume4, source.askVolume5);
         copy.tradingDay = source.tradingDay;
         copy.prevVolume = source.prevVolume;
+        copy.prevTurnover = source.prevTurnover;
         copy.prevOpenInterest = source.prevOpenInterest;
         return copy;
     }
@@ -421,6 +425,7 @@ public class Tick {
         exchange = copy.exchange;
         volume = copy.volume;
         prevVolume = copy.prevVolume;
+        prevTurnover = copy.prevTurnover;
         prevOpenInterest = copy.prevOpenInterest;
         lastPrice = copy.lastPrice;
         limitUp = copy.limitUp;
