@@ -99,6 +99,8 @@ public class MdApi implements LifeCycle {
 
     private final long maxMarketSilenceSeconds;
 
+    private final boolean requireAllSubscribedFresh;
+
 
     public MdApi(App app) {
         this.app = app;
@@ -107,6 +109,8 @@ public class MdApi implements LifeCycle {
         this.maxMarketSilenceSeconds = configuredSilence == null || configuredSilence <= 0
             ? DEFAULT_MAX_MARKET_SILENCE_SECONDS
             : configuredSilence;
+        Boolean configuredRequireAll = app.config().getBoolean("marketDataRequireAllSubscribedFresh");
+        this.requireAllSubscribedFresh = configuredRequireAll == null || configuredRequireAll;
     }
 
     @SneakyThrows
@@ -285,20 +289,31 @@ public class MdApi implements LifeCycle {
         if (requestedSymbols.stream().anyMatch(uncertainUnsubscriptionSymbols::contains)) {
             throw new IllegalStateException("subscription is blocked until reconnect after uncertain unsubscription");
         }
-        long subscriptionEpoch = connectionEpoch.get();
-        subscribed.addAll(requestedSymbols);
-        rejectedSymbols.removeAll(requestedSymbols);
-        readySymbols.removeAll(requestedSymbols);
         CompletableFuture<Void> result = new CompletableFuture<>();
+        ExecutorService executor;
+        long subscriptionEpoch;
+        synchronized (this) {
+            executor = recoveryExecutor;
+            if (connectionState == ConnectionState.STOPPED || executor == null || executor.isShutdown()) {
+                result.completeExceptionally(new IllegalStateException("market data API is not running"));
+                return result;
+            }
+            subscriptionEpoch = connectionEpoch.get();
+            subscribed.addAll(requestedSymbols);
+            rejectedSymbols.removeAll(requestedSymbols);
+            readySymbols.removeAll(requestedSymbols);
+        }
         try {
-            recoveryExecutor.execute(() -> {
+            executor.execute(() -> {
                 try {
                     subscribeSynchronously(requestedSymbols, subscriptionEpoch);
                     synchronized (MdApi.this) {
                         boolean sameConnection = connectionEpoch.get() == subscriptionEpoch;
+                        // A collector may add thousands of symbols in small batches.  Once a
+                        // fresh tick has established READY, later batches must not repeatedly
+                        // reset the connection to AWAITING_TICK and make health flap.
                         boolean connectedState = connectionState == ConnectionState.AUTHENTICATED
-                            || connectionState == ConnectionState.AWAITING_TICK
-                            || connectionState == ConnectionState.READY;
+                            || connectionState == ConnectionState.AWAITING_TICK;
                         if (sameConnection && connectedState) {
                             transition(ConnectionState.AWAITING_TICK, "subscription restored; waiting for fresh tick");
                         }
@@ -310,7 +325,6 @@ public class MdApi implements LifeCycle {
             });
         } catch (RejectedExecutionException e) {
             result.completeExceptionally(e);
-            throw e;
         }
         return result;
     }
@@ -487,10 +501,16 @@ public class MdApi implements LifeCycle {
         Map<String, Long> arrivalSnapshot = Map.copyOf(lastTickArrivalMillis);
         ConnectionState stateSnapshot = connectionState;
         String reasonSnapshot = connectionReason;
-        if (stateSnapshot == ConnectionState.READY && subscribedSnapshot.stream().anyMatch(symbol ->
-            !isSymbolFresh(symbol, readySnapshot, arrivalSnapshot, dispatcherHealth))) {
+        boolean marketDataStale = requireAllSubscribedFresh
+            ? subscribedSnapshot.stream().anyMatch(symbol -> !isSymbolFresh(symbol, readySnapshot, arrivalSnapshot,
+                dispatcherHealth))
+            : subscribedSnapshot.stream().noneMatch(symbol -> isSymbolFresh(symbol, readySnapshot, arrivalSnapshot,
+                dispatcherHealth));
+        if (stateSnapshot == ConnectionState.READY && marketDataStale) {
             stateSnapshot = ConnectionState.DEGRADED;
-            reasonSnapshot = "one or more subscribed symbols have stale market data";
+            reasonSnapshot = requireAllSubscribedFresh
+                ? "one or more subscribed symbols have stale market data"
+                : "no subscribed symbol has fresh market data";
         }
         return new MarketDataHealth(stateSnapshot, reasonSnapshot, subscribedSnapshot,
             readySnapshot, arrivalSnapshot, connectionEpoch.get(),

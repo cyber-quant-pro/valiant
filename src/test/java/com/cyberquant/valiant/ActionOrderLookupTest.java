@@ -12,6 +12,7 @@ import java.util.concurrent.CompletableFuture;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 public class ActionOrderLookupTest {
 
@@ -42,6 +43,22 @@ public class ActionOrderLookupTest {
 
         assertEquals("query account is unavailable because the trading API is disabled", accountError.getMessage());
         assertEquals("query position is unavailable because the trading API is disabled", positionError.getMessage());
+    }
+
+    @Test
+    public void clientOrderRefLookupFailsClosedWhenTheReferenceIsAmbiguous() {
+        Order first = Order.builder().orderRef("42").orderId("INDEX-1").symbol("IF2609").build();
+        Order second = Order.builder().orderRef("42").orderId("MANUAL-1").symbol("sc2609").build();
+        Action action = new Action() {
+            @Override
+            public synchronized List<Order> queryOrder(String localSymbol, LocalDateTime from, LocalDateTime to) {
+                return List.of(first, second);
+            }
+        };
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
+            () -> action.queryOrderByRef("42"));
+        assertTrue(failure.getMessage().contains("multiple broker orders share OrderRef"));
     }
 
     @Test

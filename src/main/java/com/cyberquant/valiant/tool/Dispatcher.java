@@ -11,6 +11,7 @@ import com.cyberquant.valiant.type.BarType;
 import com.cyberquant.valiant.type.Contract;
 import com.cyberquant.valiant.type.Tick;
 import com.cyberquant.valiant.type.Order;
+import com.cyberquant.valiant.type.Product;
 import com.cyberquant.valiant.type.Trade;
 import com.cyberquant.valiant.utils.ContractUtils;
 import com.cyberquant.valiant.utils.TimeUtils;
@@ -286,14 +287,18 @@ public class Dispatcher implements LifeCycle {
             if (requireInitialized && !init) {
                 return false;
             }
+            if (isTickOnlyInstrument(tick)) return publishTickWithoutBar(tick);
             LocalDateTime minute = minuteOf(tick.getTime());
             LocalDateTime rejectionBoundary = max(closedBeforeByTradingDay.get(tick.getTradingDay()),
                 closingBeforeByTradingDay.get(tick.getTradingDay()));
             rejectionBoundary = max(rejectionBoundary, lastMinuteCycleEnd);
             if (rejectionBoundary != null && minute.isBefore(rejectionBoundary)) {
                 lateTickCount.incrementAndGet();
-                markPipelineUnhealthy("late tick for closed minute: " + tick.getSymbol() + "@" + tick.getTime());
-                return false;
+                // CTP often delivers an initial snapshot from the preceding minute while a
+                // large subscription set is being registered.  The quote is still within the
+                // configured tick-age guard and must reach tick collectors, but it cannot
+                // retroactively alter an already closed minute bar.
+                return publishTickWithoutBar(tick);
             }
 
             List<SerialExecutor> reservedMailboxes = reserveStrategyMailboxes();
@@ -629,13 +634,22 @@ public class Dispatcher implements LifeCycle {
         int previousVolume = baselineVolume(first, previousBar, baseline);
         int volume = last.getVolume() - previousVolume;
         if (volume < 0) {
-            throw new IllegalStateException("cumulative volume moved backwards for " + first.getSymbol());
+            log.warn("cumulative volume reset detected; rebuilding minute from its first tick, symbol={}, time={}",
+                first.getSymbol(), barTime);
+            previousVolume = first.getVolume();
+            volume = Math.max(0, last.getVolume() - previousVolume);
         }
         int previousOpenInterest = baselineOpenInterest(first, previousBar, baseline);
         double previousTurnover = baselineTurnover(first, previousBar, baseline);
         double turnover = last.getTurnover() - previousTurnover;
-        if (!Double.isFinite(turnover) || turnover < 0) {
-            throw new IllegalStateException("cumulative turnover moved backwards for " + first.getSymbol());
+        boolean turnoverAvailable = Double.isFinite(first.getTurnover()) && Double.isFinite(last.getTurnover());
+        if (!turnoverAvailable) {
+            turnover = 0D;
+        } else if (!Double.isFinite(turnover) || turnover < 0) {
+            log.warn("cumulative turnover reset detected; rebuilding minute from its first tick, symbol={}, time={}",
+                first.getSymbol(), barTime);
+            previousTurnover = first.getTurnover();
+            turnover = Math.max(0D, last.getTurnover() - previousTurnover);
         }
 
         Bar bar = new Bar();
@@ -652,7 +666,7 @@ public class Dispatcher implements LifeCycle {
         bar.setCumulativeVolume(last.getVolume());
         bar.setTurnover(turnover);
         bar.setCumulativeTurnover(last.getTurnover());
-        bar.setTurnoverAvailable(true);
+        bar.setTurnoverAvailable(turnoverAvailable);
         bar.setOpenInterest(last.getOpenInterest());
         bar.setNewOpenInterest(last.getOpenInterest() - previousOpenInterest);
         return bar;
@@ -670,6 +684,23 @@ public class Dispatcher implements LifeCycle {
             return previousBar.getOpenInterest();
         }
         return baseline == null ? first.getOpenInterest() : baseline.openInterest();
+    }
+
+    private static boolean isTickOnlyInstrument(Tick tick) {
+        Contract contract = ContractUtils.get(tick.getSymbol());
+        return contract != null && contract.getProduct() == Product.OPTION;
+    }
+
+    private boolean publishTickWithoutBar(Tick tick) {
+        List<SerialExecutor> reservedMailboxes = reserveStrategyMailboxes();
+        try {
+            publishReservedTick(reservedMailboxes, tick);
+            lastTickTimes.put(tick.getSymbol(), tick.getTime());
+            return true;
+        } catch (RuntimeException e) {
+            releaseReservations(reservedMailboxes);
+            throw e;
+        }
     }
 
     private static double baselineTurnover(Tick first, Bar previousBar, TickBaseline baseline) {
@@ -741,14 +772,16 @@ public class Dispatcher implements LifeCycle {
     }
 
     private LocalDateTime earliestMinuteStart(int periodMinutes) {
-        return minuteBarsBySymbol.values().stream().flatMap(List::stream).map(Bar::getTime)
+        return minuteBarsBySymbol.values().stream().filter(Objects::nonNull).flatMap(List::stream)
+            .filter(Objects::nonNull).map(Bar::getTime)
             .min(LocalDateTime::compareTo)
             .map(time -> floorToPeriod(time, periodMinutes)).orElse(null);
     }
 
     private LocalDateTime earliestMinuteStart(int periodMinutes, String tradingDay) {
-        return minuteBarsBySymbol.values().stream().flatMap(List::stream)
-            .filter(bar -> tradingDay.equals(bar.getTradingDay())).map(Bar::getTime).min(LocalDateTime::compareTo)
+        return minuteBarsBySymbol.values().stream().filter(Objects::nonNull).flatMap(List::stream)
+            .filter(Objects::nonNull).filter(bar -> tradingDay.equals(bar.getTradingDay())).map(Bar::getTime)
+            .min(LocalDateTime::compareTo)
             .map(time -> floorToPeriod(time, periodMinutes)).orElse(null);
     }
 
@@ -809,7 +842,8 @@ public class Dispatcher implements LifeCycle {
 
     private void collectDueTradingDayAggregates(BarType type, LocalDateTime now, String requiredTradingDay,
         String symbol, Map<TradingDayAggregateWindow, List<Bar>> batches) {
-        List<Bar> allBars = minuteBarsBySymbol.getOrDefault(symbol, List.of());
+        List<Bar> allBars = minuteBarsBySymbol.getOrDefault(symbol, List.of()).stream()
+            .filter(Objects::nonNull).toList();
         if (requiredTradingDay != null) {
             List<Bar> tradingDayBars = allBars.stream()
                 .filter(bar -> requiredTradingDay.equals(bar.getTradingDay())).toList();
@@ -890,7 +924,8 @@ public class Dispatcher implements LifeCycle {
         if (bars == null || bars.isEmpty()) {
             return List.of();
         }
-        return bars.stream().filter(bar -> !bar.getTime().isBefore(startTime) && bar.getTime().isBefore(endTime))
+        return bars.stream().filter(Objects::nonNull)
+            .filter(bar -> !bar.getTime().isBefore(startTime) && bar.getTime().isBefore(endTime))
             .map(Bar::copyOf).toList();
     }
 
@@ -1245,7 +1280,8 @@ public class Dispatcher implements LifeCycle {
     private void replayUnacknowledgedMinuteBars(String tradingDay) {
         LocalDateTime checkpoint = minuteBarStore.loadCheckpoint(checkpointKey(BarType.MINUTE, tradingDay))
             .orElse(null);
-        List<Bar> replay = minuteBarsBySymbol.values().stream().flatMap(List::stream)
+        List<Bar> replay = minuteBarsBySymbol.values().stream().filter(Objects::nonNull).flatMap(List::stream)
+            .filter(Objects::nonNull)
             .filter(bar -> tradingDay.equals(bar.getTradingDay()))
             .filter(bar -> checkpoint == null || bar.getTime().isAfter(checkpoint))
             .sorted(Comparator.comparing(Bar::getTime).thenComparing(Bar::getSymbol)).toList();
@@ -1325,7 +1361,8 @@ public class Dispatcher implements LifeCycle {
     }
 
     private LocalDateTime latestMinuteTime(String tradingDay) {
-        return minuteBarsBySymbol.values().stream().flatMap(List::stream)
+        return minuteBarsBySymbol.values().stream().filter(Objects::nonNull).flatMap(List::stream)
+            .filter(Objects::nonNull)
             .filter(bar -> tradingDay.equals(bar.getTradingDay())).map(Bar::getTime)
             .max(LocalDateTime::compareTo).orElse(null);
     }
@@ -1337,18 +1374,18 @@ public class Dispatcher implements LifeCycle {
     }
 
     private void evictTradingDay(String tradingDay) {
-        minuteBarsBySymbol.values().forEach(bars -> bars.removeIf(bar -> tradingDay.equals(bar.getTradingDay())));
+        minuteBarsBySymbol.values().forEach(bars -> bars.removeIf(bar -> bar == null || tradingDay.equals(bar.getTradingDay())));
         minuteBarsBySymbol.entrySet().removeIf(entry -> entry.getValue().isEmpty());
-        lastMBarMap.entrySet().removeIf(entry -> tradingDay.equals(entry.getValue().getTradingDay()));
+        lastMBarMap.entrySet().removeIf(entry -> entry.getValue() == null || tradingDay.equals(entry.getValue().getTradingDay()));
     }
 
     private void restoreTradingDay(String tradingDay) {
         Map<String, List<Bar>> restored = minuteBarStore.loadTradingDay(tradingDay);
         for (Map.Entry<String, List<Bar>> entry : restored.entrySet()) {
-            List<Bar> bars = entry.getValue().stream().map(Bar::copyOf).toList();
+            List<Bar> bars = entry.getValue().stream().filter(Objects::nonNull).map(Bar::copyOf).toList();
             List<Bar> existing = minuteBarsBySymbol.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>());
             for (Bar bar : bars) {
-                if (existing.stream().noneMatch(item -> item.getTime().equals(bar.getTime())
+                if (existing.stream().filter(Objects::nonNull).noneMatch(item -> item.getTime().equals(bar.getTime())
                     && item.getTradingDay().equals(bar.getTradingDay()))) {
                     existing.add(Bar.copyOf(bar));
                 }

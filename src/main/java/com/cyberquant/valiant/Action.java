@@ -394,7 +394,7 @@ public class Action {
     public synchronized void cancelAll() {
         List<Order> orders = queryOrder(null, null, null);
         List<Order> needCancelOrders = orders.stream().filter(o -> o.getStatus() != null
-            && o.getStatus().isQueueing()).toList();
+            && o.getStatus().isActive()).toList();
         for (Order order : needCancelOrders) {
             requireTradingApi("cancel order").orderCancel(order.getOrderId(), order.getExchange().name(), order.getSymbol());
         }
@@ -451,9 +451,14 @@ public class Action {
         if (StringUtils.isBlank(orderRef)) {
             return null;
         }
-        return queryOrder(null, null, null).stream()
+        List<Order> matches = queryOrder(null, null, null).stream()
             .filter(order -> Objects.equals(orderRef, order.getOrderRef()))
-            .findFirst().orElse(null);
+            .toList();
+        if (matches.size() > 1) {
+            throw new IllegalStateException("multiple broker orders share OrderRef " + orderRef
+                + "; use exchange OrderSysID and contract identity instead");
+        }
+        return matches.isEmpty() ? null : matches.getFirst();
     }
 
     /**

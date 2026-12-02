@@ -14,6 +14,7 @@ import com.cyberquant.valiant.type.Trade;
 import org.junit.Test;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -350,6 +351,49 @@ public class DispatcherTest {
 
         assertEquals(9_500D, result.getTurnover(), 0D);
         assertTrue(result.isTurnoverAvailable());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void cumulativeTurnoverResetBuildsTheCurrentMinuteInsteadOfFailingThePipeline() throws Exception {
+        Dispatcher dispatcher = dispatcher(List.of());
+        LocalDateTime minute = LocalDateTime.of(2026, 7, 16, 11, 1);
+        Bar previous = bar("SH610", minute.minusMinutes(1));
+        previous.setTradingDay("20260716");
+        previous.setCumulativeTurnover(10_000D);
+        previous.setTurnoverAvailable(true);
+        Field field = Dispatcher.class.getDeclaredField("lastMBarMap");
+        field.setAccessible(true);
+        ((Map<String, Bar>) field.get(dispatcher)).put("SH610", previous);
+        Tick first = tick("SH610", minute.withSecond(1), 100D, 10);
+        first.setTurnover(100D);
+        Tick last = tick("SH610", minute.withSecond(59), 101D, 15);
+        last.setTurnover(125D);
+
+        Bar result = dispatcher.buildBar(List.of(first, last), minute);
+
+        assertEquals(25D, result.getTurnover(), 0D);
+        assertTrue(result.isTurnoverAvailable());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void aggregateCursorIgnoresNullRestoredBars() throws Exception {
+        Dispatcher dispatcher = dispatcher(List.of());
+        LocalDateTime minute = LocalDateTime.of(2026, 7, 16, 11, 5);
+        Bar restored = bar("FG509", minute);
+        restored.setTradingDay("20260716");
+        Field field = Dispatcher.class.getDeclaredField("minuteBarsBySymbol");
+        field.setAccessible(true);
+        Map<String, List<Bar>> barsBySymbol = (Map<String, List<Bar>>) field.get(dispatcher);
+        List<Bar> bars = new ArrayList<>();
+        bars.add(null);
+        bars.add(restored);
+        barsBySymbol.put("FG509", bars);
+        Method earliest = Dispatcher.class.getDeclaredMethod("earliestMinuteStart", int.class, String.class);
+        earliest.setAccessible(true);
+
+        assertEquals(minute, earliest.invoke(dispatcher, 5, "20260716"));
     }
 
     private static Dispatcher dispatcherWithExecutor(List<Strategy> strategies) throws Exception {

@@ -82,6 +82,11 @@ public class TdApi implements LifeCycle {
 
     private final ConcurrentMap<Integer, OrderContext> pendingOrders = new ConcurrentHashMap<>();
 
+    /** Order ownership survives acknowledgement cleanup and is scoped to this TD session/trading day. */
+    private final Set<String> ownedOrderRefs = ConcurrentHashMap.newKeySet();
+
+    private final Set<String> ownedOrderSysIds = ConcurrentHashMap.newKeySet();
+
     private final AtomicBoolean recoveryScheduled = new AtomicBoolean();
 
     private final Set<String> deliveredTradeKeys = ConcurrentHashMap.newKeySet();
@@ -177,6 +182,8 @@ public class TdApi implements LifeCycle {
             }
         } finally {
             pendingOrders.clear();
+            ownedOrderRefs.clear();
+            ownedOrderSysIds.clear();
             shutdownOrderNotificationExecutor();
             shutdownExecutor(recoveryExecutor, "trading recovery executor");
         }
@@ -255,6 +262,9 @@ public class TdApi implements LifeCycle {
         String currentTradingDay = api.GetTradingDay();
         if (!Objects.equals(reconciledTradingDay, currentTradingDay)) {
             deliveredTradeKeys.clear();
+            pendingOrders.clear();
+            ownedOrderRefs.clear();
+            ownedOrderSysIds.clear();
             reconciledTradingDay = currentTradingDay;
         }
         justDo(settlementInfoConfirm());
@@ -507,8 +517,10 @@ public class TdApi implements LifeCycle {
         String orderRef = String.valueOf(reqId);
         orderField.setOrderRef(orderRef);
         orderField.setRequestID(reqId);
-        OrderContext orderContext = new OrderContext(orderRef);
+        OrderContext orderContext = new OrderContext(orderRef, exchangeId, instrumentID,
+            String.valueOf(orderField.getDirection()), orderField.getCombOffsetFlag());
         pendingOrders.put(reqId, orderContext);
+        ownedOrderRefs.add(orderRef);
         CompletableFuture<String> res;
         try {
             res = call(requestId -> {
@@ -521,6 +533,7 @@ public class TdApi implements LifeCycle {
             }, reqId);
         } catch (RuntimeException e) {
             pendingOrders.remove(reqId, orderContext);
+            ownedOrderRefs.remove(orderRef);
             throw e;
         }
         res.whenComplete((result, throwable) -> scheduleOrderContextCleanup(reqId, orderContext));
@@ -740,15 +753,41 @@ public class TdApi implements LifeCycle {
         }
     }
 
-    private boolean isLocalOrderRef(String orderRef) {
-        if (StringUtils.isBlank(orderRef)) {
+    private boolean isOwnedOrderUpdate(CThostFtdcOrderField order) {
+        String orderRef = normalizeIdentifier(order.getOrderRef());
+        String orderSysId = normalizeIdentifier(order.getOrderSysID());
+        boolean currentSessionOrder = orderRef != null && order.getFrontID() == frontId
+            && order.getSessionID() == sessionId
+            && ownedOrderRefs.contains(orderRef);
+        if (currentSessionOrder && orderSysId != null) {
+            ownedOrderSysIds.add(orderSysId);
+        }
+        return currentSessionOrder || orderSysId != null && ownedOrderSysIds.contains(orderSysId);
+    }
+
+    private boolean isOwnedTrade(CThostFtdcTradeField trade) {
+        String orderSysId = normalizeIdentifier(trade.getOrderSysID());
+        if (orderSysId != null && ownedOrderSysIds.contains(orderSysId)) {
+            return true;
+        }
+        String orderRef = normalizeIdentifier(trade.getOrderRef());
+        if (orderRef == null) {
             return false;
         }
         try {
-            return pendingOrders.containsKey(Integer.parseInt(orderRef.trim()));
+            OrderContext context = pendingOrders.get(Integer.parseInt(orderRef));
+            boolean owned = context != null && context.matches(trade);
+            if (owned && orderSysId != null) {
+                ownedOrderSysIds.add(orderSysId);
+            }
+            return owned;
         } catch (NumberFormatException ignored) {
             return false;
         }
+    }
+
+    private static String normalizeIdentifier(String value) {
+        return StringUtils.isBlank(value) ? null : value.trim();
     }
 
     private static String tradeKey(Trade trade) {
@@ -845,23 +884,36 @@ public class TdApi implements LifeCycle {
                 transitionTo(TradingState.ERROR, "received null order update");
                 return;
             }
+            boolean owned = isOwnedOrderUpdate(pOrder);
             log.debug("event={} callback=OnRtnOrder orderRef={} status={}", LogEvents.CTP_CALLBACK,
                 pOrder.getOrderRef(), pOrder.getStatusMsg());
-            if (pOrder.getFrontID() == frontId && pOrder.getSessionID() == sessionId) {
+            if (owned && pOrder.getFrontID() == frontId && pOrder.getSessionID() == sessionId) {
                 completeOrderRequest(pOrder.getOrderRef(), pOrder, null);
             }
             //监控此订单,超时自动取消
-            TimeoutCanceller timeoutCanceller = App.instance().toolList().stream().filter(t -> t instanceof TimeoutCanceller).map(t -> (TimeoutCanceller) t).findFirst().orElse(null);
-            if (timeoutCanceller != null) {
-                timeoutCanceller.watch(JSON.toJSONString(pOrder));
-            }
             Order order = new Order((JSONObject) JSON.toJSON(pOrder));
-            order.setLocal(pOrder.getFrontID() == frontId && pOrder.getSessionID() == sessionId);
+            order.setLocal(owned);
             if (order.getSymbol() == null || order.getExchange() == null || order.getDirection() == null
                 || order.getOffset() == null || order.getStatus() == null) {
-                transitionTo(TradingState.ERROR, "invalid order update received");
-                log.error("invalid order update; order submission disabled,orderRef={}", pOrder.getOrderRef());
+                if (owned) {
+                    transitionTo(TradingState.ERROR, "invalid owned order update received");
+                    log.error("invalid owned order update; order submission disabled,orderRef={},symbol={},"
+                            + "exchange={},status={}", pOrder.getOrderRef(), pOrder.getInstrumentID(),
+                        pOrder.getExchangeID(), pOrder.getOrderStatus());
+                } else {
+                    log.warn("ignore invalid external order update,orderRef={},symbol={},exchange={},status={}",
+                        pOrder.getOrderRef(), pOrder.getInstrumentID(), pOrder.getExchangeID(),
+                        pOrder.getOrderStatus());
+                }
                 return;
+            }
+            if (owned) {
+                TimeoutCanceller timeoutCanceller = App.instance().toolList().stream()
+                    .filter(t -> t instanceof TimeoutCanceller).map(t -> (TimeoutCanceller) t)
+                    .findFirst().orElse(null);
+                if (timeoutCanceller != null) {
+                    timeoutCanceller.watch(JSON.toJSONString(pOrder));
+                }
             }
             publishStrategyEvent(StrategyEvent.order(order));
         }
@@ -1070,12 +1122,19 @@ public class TdApi implements LifeCycle {
                 transitionTo(TradingState.ERROR, "received null trade update");
                 return;
             }
+            boolean owned = isOwnedTrade(pTrade);
             Trade trade = new Trade((JSONObject) JSON.toJSON(pTrade));
-            trade.setLocal(isLocalOrderRef(pTrade.getOrderRef()));
+            trade.setLocal(owned);
             if (StringUtils.isBlank(trade.getTradeId()) || trade.getSymbol() == null || trade.getExchange() == null
                 || trade.getDirection() == null || trade.getOffset() == null || trade.getVolume() <= 0) {
-                transitionTo(TradingState.ERROR, "invalid trade update received");
-                log.error("invalid trade update; order submission disabled,orderRef={}", pTrade.getOrderRef());
+                if (owned) {
+                    transitionTo(TradingState.ERROR, "invalid owned trade update received");
+                    log.error("invalid owned trade update; order submission disabled,orderRef={},orderId={},"
+                            + "symbol={}", pTrade.getOrderRef(), pTrade.getOrderSysID(), pTrade.getInstrumentID());
+                } else {
+                    log.warn("ignore invalid external trade update,orderRef={},orderId={},symbol={}",
+                        pTrade.getOrderRef(), pTrade.getOrderSysID(), pTrade.getInstrumentID());
+                }
                 return;
             }
             String key = tradeKey(trade);
@@ -1149,10 +1208,27 @@ public class TdApi implements LifeCycle {
 
         private final String orderRef;
 
+        private final String exchangeId;
+
+        private final String instrumentId;
+
+        private final String direction;
+
+        private final String offset;
+
         private final AtomicBoolean failureNotified = new AtomicBoolean();
 
         private OrderContext(String orderRef) {
+            this(orderRef, null, null, null, null);
+        }
+
+        private OrderContext(String orderRef, String exchangeId, String instrumentId, String direction,
+            String offset) {
             this.orderRef = orderRef;
+            this.exchangeId = exchangeId;
+            this.instrumentId = instrumentId;
+            this.direction = direction;
+            this.offset = offset;
         }
 
         private String orderRef() {
@@ -1161,6 +1237,13 @@ public class TdApi implements LifeCycle {
 
         private boolean markFailureNotified() {
             return failureNotified.compareAndSet(false, true);
+        }
+
+        private boolean matches(CThostFtdcTradeField trade) {
+            return Objects.equals(exchangeId, trade.getExchangeID())
+                && Objects.equals(instrumentId, trade.getInstrumentID())
+                && Objects.equals(direction, String.valueOf(trade.getDirection()))
+                && Objects.equals(offset, String.valueOf(trade.getOffsetFlag()));
         }
     }
 

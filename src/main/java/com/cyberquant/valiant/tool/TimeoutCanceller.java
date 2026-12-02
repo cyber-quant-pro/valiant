@@ -28,10 +28,14 @@ public class TimeoutCanceller implements LifeCycle {
 
     private static final int RETRY_SECONDS = 2;
 
+    private static final int SESSION_UNAVAILABLE_RETRY_SECONDS = 15;
+
     private final int timeout;
     private ScheduledExecutorService scheduler;
     private Set<String> cancelPool;
     private Set<String> notifiedPool;
+    private Set<String> unavailableLoggedPool;
+    private Set<String> failureLoggedPool;
 
     public TimeoutCanceller(int timeout) {
         if (timeout <= 0) {
@@ -49,6 +53,8 @@ public class TimeoutCanceller implements LifeCycle {
         });
         cancelPool = Sets.newConcurrentHashSet();
         notifiedPool = Sets.newConcurrentHashSet();
+        unavailableLoggedPool = Sets.newConcurrentHashSet();
+        failureLoggedPool = Sets.newConcurrentHashSet();
         log.info("TimeoutCanceller init success");
     }
 
@@ -62,6 +68,12 @@ public class TimeoutCanceller implements LifeCycle {
         }
         if (notifiedPool != null) {
             notifiedPool.clear();
+        }
+        if (unavailableLoggedPool != null) {
+            unavailableLoggedPool.clear();
+        }
+        if (failureLoggedPool != null) {
+            failureLoggedPool.clear();
         }
         log.info("TimeoutCanceller destroy success");
     }
@@ -96,35 +108,85 @@ public class TimeoutCanceller implements LifeCycle {
     }
 
     private void checkAndCancel(String key, String orderId, String localSymbol, JSONObject originalOrder) {
+        if (!tradingSessionReady()) {
+            pauseUntilTradingSessionReturns(key, orderId, localSymbol, originalOrder);
+            return;
+        }
         try {
             Order order = App.instance().action().queryOrder(orderId);
             if (order == null) {
-                log.error("timed-out order cannot be found; will retry,orderId={},localSymbol={}",
-                    orderId, localSymbol);
-                scheduleCheck(key, orderId, localSymbol, originalOrder, RETRY_SECONDS);
+                logFailureOnce(key, "timed-out order cannot be found; will retry,orderId={},symbol={}",
+                    orderId, localSymbol, null);
+                scheduleCheck(key, orderId, localSymbol, originalOrder, SESSION_UNAVAILABLE_RETRY_SECONDS);
                 return;
             }
-            if (order.getStatus() == null || !order.getStatus().isQueueing()) {
-                cancelPool.remove(key);
-                notifiedPool.remove(key);
+            if (order.getStatus() == null) {
+                logFailureOnce(key, "timed-out order returned an unknown status; will retry,orderId={},symbol={}",
+                    orderId, localSymbol, null);
+                scheduleCheck(key, orderId, localSymbol, originalOrder, SESSION_UNAVAILABLE_RETRY_SECONDS);
                 return;
             }
+            if (!order.getStatus().isActive()) {
+                clear(key);
+                return;
+            }
+            unavailableLoggedPool.remove(key);
+            failureLoggedPool.remove(key);
             notifyTimeoutOnce(key, localSymbol, originalOrder);
             App.instance().action().submitCancel(orderId, localSymbol).whenComplete((ignored, failure) -> {
                 if (failure == null) {
+                    failureLoggedPool.remove(key);
                     log.warn("timed-out order cancellation accepted; waiting for final status,orderId={},symbol={}",
                         orderId, localSymbol);
                 } else {
-                    log.error("timed-out order cancellation rejected; will retry,orderId={},symbol={}",
+                    logFailureOnce(key, "timed-out order cancellation rejected; will retry,orderId={},symbol={}",
                         orderId, localSymbol, failure);
                 }
                 scheduleCheck(key, orderId, localSymbol, originalOrder, RETRY_SECONDS);
             });
         } catch (RuntimeException e) {
-            log.error("timed-out order supervision failed; will retry,orderId={},symbol={}",
-                orderId, localSymbol, e);
-            scheduleCheck(key, orderId, localSymbol, originalOrder, RETRY_SECONDS);
+            if (!tradingSessionReady()) {
+                pauseUntilTradingSessionReturns(key, orderId, localSymbol, originalOrder);
+            } else {
+                logFailureOnce(key, "timed-out order supervision failed; will retry,orderId={},symbol={}",
+                    orderId, localSymbol, e);
+                scheduleCheck(key, orderId, localSymbol, originalOrder, SESSION_UNAVAILABLE_RETRY_SECONDS);
+            }
         }
+    }
+
+    private boolean tradingSessionReady() {
+        return App.instance().action() != null && App.instance().action().tdApi() != null
+            && App.instance().action().tdApi().isSessionReady();
+    }
+
+    private void pauseUntilTradingSessionReturns(String key, String orderId, String localSymbol,
+        JSONObject originalOrder) {
+        if (unavailableLoggedPool.add(key)) {
+            log.warn("timed-out order supervision paused until trading session recovers,orderId={},symbol={}",
+                orderId, localSymbol);
+        }
+        scheduleCheck(key, orderId, localSymbol, originalOrder, SESSION_UNAVAILABLE_RETRY_SECONDS);
+    }
+
+    private void logFailureOnce(String key, String message, String orderId, String localSymbol,
+        Throwable failure) {
+        if (failureLoggedPool.add(key)) {
+            if (failure == null) {
+                log.error(message, orderId, localSymbol);
+            } else {
+                log.error(message, orderId, localSymbol, failure);
+            }
+        } else {
+            log.debug(message, orderId, localSymbol);
+        }
+    }
+
+    private void clear(String key) {
+        cancelPool.remove(key);
+        notifiedPool.remove(key);
+        unavailableLoggedPool.remove(key);
+        failureLoggedPool.remove(key);
     }
 
     private void notifyTimeoutOnce(String key, String localSymbol, JSONObject order) {
