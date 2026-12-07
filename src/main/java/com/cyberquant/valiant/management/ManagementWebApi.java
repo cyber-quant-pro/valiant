@@ -79,7 +79,7 @@ public final class ManagementWebApi implements WebApi {
     private final long logStreamTimeoutMillis;
     private final long logStreamHeartbeatMillis;
     private final AtomicReference<HttpExchange> activeLogStream = new AtomicReference<>();
-    private final ReplayGuard replayGuard = new ReplayGuard();
+    private final ReplayGuard timestampGuard = new ReplayGuard();
     private final IdempotencyCache idempotencyCache = new IdempotencyCache();
 
     public ManagementWebApi(ApplicationDescriptor descriptor, ConfigStore configStore,
@@ -373,15 +373,15 @@ public final class ManagementWebApi implements WebApi {
         return diagnostic;
     }
 
-    private void handle(HttpExchange exchange, String path, String method, boolean replayProtected,
+    private void handle(HttpExchange exchange, String path, String method, boolean timestampRequired,
                         boolean idempotencyRequired, ExchangeAction action) throws IOException {
         try (WebApiSupport.RequestLog request = WebApiSupport.beginRequest(log, exchange,
             descriptor.applicationId(), descriptor.instanceId())) {
-            handleRequest(exchange, path, method, replayProtected, idempotencyRequired, action, request.requestId());
+            handleRequest(exchange, path, method, timestampRequired, idempotencyRequired, action, request.requestId());
         }
     }
 
-    private void handleRequest(HttpExchange exchange, String path, String method, boolean replayProtected,
+    private void handleRequest(HttpExchange exchange, String path, String method, boolean timestampRequired,
                                boolean idempotencyRequired, ExchangeAction action, String requestId)
         throws IOException {
         try {
@@ -394,8 +394,8 @@ public final class ManagementWebApi implements WebApi {
                 return;
             }
             WebApiSupport.authenticate(exchange, authenticationToken);
-            if (replayProtected) {
-                replayGuard.validateTimestamp(exchange);
+            if (timestampRequired) {
+                timestampGuard.validateTimestamp(exchange);
                 if (idempotencyRequired
                     && exchange.getRequestHeaders().getFirst("X-Idempotency-Key") == null) {
                     throw new UnauthorizedException("invalid idempotency key");

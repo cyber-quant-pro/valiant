@@ -4,6 +4,9 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.management.ConfigValidationResult.ConfigValidationError;
+import com.cyberquant.valiant.type.Direction;
+import com.cyberquant.valiant.type.Offset;
+import com.cyberquant.valiant.type.Trade;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.MediaType;
@@ -62,6 +65,34 @@ public final class WebhookNotifier implements AutoCloseable {
             new ThreadPoolExecutor.AbortPolicy());
     }
 
+    public boolean orderRejected(String localSymbol, Offset offset, Direction direction, int volume, String reason) {
+        return notify("order_rejected", "报单被拒绝", "warning", "合约：" + localSymbol + "；方向：" + direction
+            + "；开平：" + offset + "；数量：" + volume + "；原因：" + reason);
+    }
+
+    public boolean orderTimeout(String localSymbol, Offset offset, Direction direction, int volume, String reason) {
+        return notify("order_timeout", "订单超时", "warning", "合约：" + localSymbol + "；方向：" + direction
+            + "；开平：" + offset + "；数量：" + volume + "；原因：" + reason);
+    }
+
+    public boolean trade(Trade trade) {
+        String localSymbol = trade.getSymbol() + (trade.getExchange() == null ? "" : "." + trade.getExchange());
+        return notify("trade", "成交回报", "info", "合约：" + localSymbol + "；方向：" + trade.getDirection()
+            + "；开平：" + trade.getOffset() + "；数量：" + trade.getVolume() + "；价格：" + trade.getPrice());
+    }
+
+    public boolean runtimeError(String component, String reason) {
+        return notify("runtime_error", "策略运行异常", "warning", "组件：" + component + "；原因：" + reason);
+    }
+
+    public boolean tradingDisconnected(String reason) {
+        return notify("trading_disconnected", "交易前置断开", "warning", "前置：CTP TD；原因：" + reason + "；将按重连策略恢复");
+    }
+
+    public boolean lifecycleReady(String reason) {
+        return notify("lifecycle_ready", "应用初始化完成", "info", "生命周期：Active；原因：" + reason);
+    }
+
     /** Enqueues a notification and returns immediately. No caller thread performs network I/O. */
     public boolean notify(String eventType, String title, String severity, String content) {
         if (closed.get() || !configuration.accepts(eventType)) {
@@ -72,8 +103,8 @@ public final class WebhookNotifier implements AutoCloseable {
             executor.execute(() -> deliverWithRetry(event));
             return true;
         } catch (java.util.concurrent.RejectedExecutionException rejected) {
-            log.error("webhook notification dropped because the queue is full, eventType={}, queueDepth={}",
-                eventType, executor.getQueue().size());
+            log.error("webhook notification rejected, eventType={}, queueDepth={}, closed={}",
+                eventType, executor.getQueue().size(), closed.get());
             return false;
         }
     }

@@ -6,7 +6,6 @@ import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.logging.LoggingContext;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.tool.Dispatcher;
-import com.cyberquant.valiant.tool.RenkoDispatcher;
 import com.cyberquant.valiant.type.Tick;
 import com.cyberquant.valiant.type.Order;
 import com.cyberquant.valiant.type.Trade;
@@ -26,6 +25,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
 import static com.cyberquant.valiant.utils.RequestUtils.*;
 
@@ -55,10 +55,10 @@ public class MdApi implements LifeCycle {
 
     private final Semaphore unsubscribePermit = new Semaphore(1);
 
-    private App app;
+    private final App app;
 
     private CThostFtdcMdApi api;
-    private CtpTickCallback spi;
+    private CtpMdCallback spi;
 
     private JSONObject connectInfo;
 
@@ -82,8 +82,6 @@ public class MdApi implements LifeCycle {
         new java.util.concurrent.atomic.AtomicInteger();
 
     private Dispatcher dispatcher;
-
-    private RenkoDispatcher renkoDispatcher;
 
     private volatile CompletableFuture<Void> shutdownCompletion = CompletableFuture.completedFuture(null);
 
@@ -126,7 +124,7 @@ public class MdApi implements LifeCycle {
         mdLibPath.ifPresent(System::load);
 
         api = CThostFtdcMdApi.CreateFtdcMdApi();
-        spi = new CtpTickCallback(api);
+        spi = new CtpMdCallback(api);
         api.RegisterSpi(spi);
 
         log.info("md address:{}", connectInfo.getString("mdAddress"));
@@ -154,7 +152,7 @@ public class MdApi implements LifeCycle {
      * 开始分发行情
      */
     public void startDispatch(){
-        dispatcher = new Dispatcher(app.strategyList());
+        dispatcher = Dispatcher.forApp(app);
         try {
             dispatcher.init();
         } catch (RuntimeException e) {
@@ -168,8 +166,6 @@ public class MdApi implements LifeCycle {
             throw e;
         }
 
-        renkoDispatcher = new RenkoDispatcher(app.strategyList());
-        renkoDispatcher.init();
         transition(subscribed.isEmpty() ? ConnectionState.AUTHENTICATED : ConnectionState.AWAITING_TICK,
             subscribed.isEmpty() ? "no market data subscription" : "waiting for first fresh tick");
     }
@@ -212,15 +208,6 @@ public class MdApi implements LifeCycle {
                 destroyFailure = mergeFailure(destroyFailure, e);
             } finally {
                 dispatcherTermination = currentDispatcher.terminationFuture();
-            }
-        }
-        RenkoDispatcher currentRenkoDispatcher = renkoDispatcher;
-        renkoDispatcher = null;
-        if (currentRenkoDispatcher != null) {
-            try {
-                currentRenkoDispatcher.destroy();
-            } catch (RuntimeException e) {
-                destroyFailure = mergeFailure(destroyFailure, e);
             }
         }
         CompletableFuture<Void> nativeRelease = recoveryTermination;
@@ -734,17 +721,19 @@ public class MdApi implements LifeCycle {
     }
 
 
-    private class CtpTickCallback extends CThostFtdcMdSpi {
+    private class CtpMdCallback extends CThostFtdcMdSpi {
 
         private final CThostFtdcMdApi api;
 
+        private final Supplier<LocalDateTime> sessionTradingDay = app::tradingDay;
+
         private volatile long tickGeneration = -1L;
 
-        CtpTickCallback(CThostFtdcMdApi api) {
+        CtpMdCallback(CThostFtdcMdApi api) {
             this.api = api;
         }
 
-        CtpTickCallback(CThostFtdcMdApi api, long tickGeneration) {
+        CtpMdCallback(CThostFtdcMdApi api, long tickGeneration) {
             this.api = api;
             this.tickGeneration = tickGeneration;
         }
@@ -765,7 +754,7 @@ public class MdApi implements LifeCycle {
                     return;
                 }
                 tickGeneration = -1L;
-                CtpTickCallback replacement = new CtpTickCallback(api, epoch);
+                CtpMdCallback replacement = new CtpMdCallback(api, epoch);
                 api.RegisterSpi(replacement);
                 spi = replacement;
                 readySymbols.clear();
@@ -897,7 +886,7 @@ public class MdApi implements LifeCycle {
             LoggingContext.activateBase();
             try {
                 if (pDepthMarketData != null) {
-                    Tick tick = Tick.from(JSONObject.from(pDepthMarketData));
+                    Tick tick = Tick.from(JSONObject.from(pDepthMarketData), sessionTradingDay);
                     Dispatcher currentDispatcher;
                     long observedEpoch;
                     synchronized (MdApi.this) {
@@ -935,11 +924,6 @@ public class MdApi implements LifeCycle {
                         } else if (!currentDispatcher.isHealthy()) {
                             transition(ConnectionState.DEGRADED, currentDispatcher.healthSnapshot().reason());
                         }
-                    }
-
-                    if(renkoDispatcher != null) {
-                        //todo 暂时禁掉renko,等待以后真有需求了再开启吧
-//                        renkoDispatcher.dispatch(tick);
                     }
                 } else {
                     log.error("market data callback received null payload");

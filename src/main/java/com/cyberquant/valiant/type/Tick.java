@@ -18,6 +18,7 @@ import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.function.Supplier;
 
 import org.apache.commons.lang3.StringUtils;
 
@@ -252,6 +253,18 @@ public class Tick {
     }
 
     static Tick from(JSONObject data, Clock clock) {
+        return from(data, clock, () -> {
+            App app = App.instance();
+            return app == null ? null : app.tradingDay();
+        });
+    }
+
+    /** 仅在解析郑商所行情时向所属会话读取交易日。 */
+    public static Tick from(JSONObject data, Supplier<LocalDateTime> sessionTradingDay) {
+        return from(data, Clock.systemDefaultZone(), sessionTradingDay);
+    }
+
+    private static Tick from(JSONObject data, Clock clock, Supplier<LocalDateTime> sessionTradingDay) {
         if (data == null) {
             throw new IllegalArgumentException("tick data must not be null");
         }
@@ -259,7 +272,7 @@ public class Tick {
             Tick tick = new Tick();
             tick.symbol = requireText(data, "instrumentID");
             tick.exchange = parseExchange(data, tick.symbol);
-            tick.tradingDay = parseTradingDay(data, tick.exchange);
+            tick.tradingDay = parseTradingDay(data, tick.exchange, sessionTradingDay);
             tick.time = parseEventTime(data, tick.exchange, clock);
             tick.lastPrice = requireNumber(data, "lastPrice");
             tick.volume = requireInteger(data, "volume");
@@ -331,18 +344,17 @@ public class Tick {
         return Exchange.valueOf(resolvedExchange);
     }
 
-    private static String parseTradingDay(JSONObject data, Exchange exchange) {
+    private static String parseTradingDay(JSONObject data, Exchange exchange, Supplier<LocalDateTime> sessionTradingDay) {
         String parsedTradingDay = requireText(data, "tradingDay");
         LocalDate.parse(parsedTradingDay, DATE_FORMATTER);
-        App app = App.instance();
-        if (Exchange.CZCE.equals(exchange) && app != null) {
+        if (exchange == Exchange.CZCE) {
             try {
-                LocalDateTime applicationTradingDay = app.tradingDay();
+                LocalDateTime applicationTradingDay = sessionTradingDay.get();
                 if (applicationTradingDay != null) {
                     return TimeUtils.formatDate(applicationTradingDay);
                 }
             } catch (RuntimeException ignored) {
-                // 仅在 TD 尚未初始化时使用行情自身交易日，不伪造或猜测交易日。
+                // 会话交易日暂不可用时沿用已校验的行情交易日。
             }
         }
         return parsedTradingDay;

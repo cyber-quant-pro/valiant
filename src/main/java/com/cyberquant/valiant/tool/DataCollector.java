@@ -19,6 +19,7 @@ import java.util.Optional;
 import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
 import static com.cyberquant.valiant.utils.SymbolUtils.product;
 
+/** 日线归档策略。订阅期货合约，将收到的日 Bar 追加到各合约的 CSV 文件。 */
 @Slf4j
 public class DataCollector implements Strategy {
 

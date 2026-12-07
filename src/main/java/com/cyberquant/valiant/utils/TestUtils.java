@@ -14,6 +14,7 @@ import java.util.*;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.product;
 
+/** 从外部参数表加载并按品种缓存回测合约规格，保存当前回放时间供模拟成交使用。 */
 public class TestUtils {
 
     private static Map<String/*product*/,Map<String/*field*/,String>> contractCache = new HashMap<>();
@@ -139,14 +140,14 @@ public class TestUtils {
 
 
 
-    private static LocalDateTime TEST_ENVIRONMENT_TIME;
+    private static volatile LocalDateTime replayTime;
 
     public static void updateTime(LocalDateTime time){
-        TEST_ENVIRONMENT_TIME = time;
+        replayTime = time;
     }
 
     public static LocalDateTime getTime(){
-        return TEST_ENVIRONMENT_TIME;
+        return replayTime;
     }
 
 }

@@ -20,22 +20,33 @@ import static com.cyberquant.valiant.utils.RequestUtils.*;
 import static com.cyberquant.valiant.utils.SymbolUtils.exchange;
 import static com.cyberquant.valiant.utils.SymbolUtils.symbol;
 
+/**
+ * 策略的行情订阅、账户查询和委托入口。实盘开平仓方法提交限价委托，
+ * 报单状态和成交分别通过 {@link Strategy#onOrder} 和 {@link Strategy#onTrade} 回报。
+ */
 @Slf4j
 public class Action {
 
-    private MdApi mdApi;
-    private TdApi tdApi;
+    final App owner;
+    private final MdApi mdApi;
+    private final TdApi tdApi;
 
-    Action() {
-    }
-
-    private Action(MdApi mdApi, TdApi tdApi) {
+    Action(App owner, MdApi mdApi, TdApi tdApi) {
+        this.owner = owner;
         this.mdApi = mdApi;
         this.tdApi = tdApi;
     }
 
-    static Action with(MdApi mdApi, TdApi tdApi) {
-        return new Action(mdApi, tdApi);
+    Action(App owner) {
+        this(owner, null, null);
+    }
+
+    Action() {
+        this(App.instance());
+    }
+
+    final LocalDateTime tradingDay() {
+        return owner == null ? null : owner.tradingDay();
     }
 
     /**
@@ -80,7 +91,7 @@ public class Action {
     }
 
     /**
-     * 买入开仓
+     * 提交买入开仓限价委托。
      *
      * @param localSymbol 合约
      * @param price       价格
@@ -88,27 +99,27 @@ public class Action {
      */
     public synchronized void buyOpen(String localSymbol, double price, int volume) {
         if (volume <= 0) {
-            log.info("buyOpen:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this buyOpen", App.instance().tradingDay(), localSymbol, price, volume);
+            log.info("buyOpen:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this buyOpen", tradingDay(), localSymbol, price, volume);
             return;
         }
         submitOpenLong(localSymbol, price, volume);
-        log.info("buyOpen:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
+        log.info("buyOpen:tradingDay={},localSymbol={},price={},volume={}", tradingDay(), localSymbol, price, volume);
     }
 
     public synchronized OrderHandle submitOpenLong(String localSymbol, double price, int volume) {
         requirePositiveVolume(volume);
         ensureTradingReadyForOpen(localSymbol);
-        return requireTradingApi("open position").submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, true);
+        return requireTdApiForOrder("open position").submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, true);
     }
 
     public synchronized OrderHandle submitOpenLong(String localSymbol, double price, int volume, String orderRef) {
         requirePositiveVolume(volume);
         ensureTradingReadyForOpen(localSymbol);
-        return requireTradingApi("open position").submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, true, orderRef);
+        return requireTdApiForOrder("open position").submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, true, orderRef);
     }
 
     /**
-     * 开多头仓位，看涨。等价于buyOpen
+     * 提交买入开仓限价委托，等同于 {@link #buyOpen}。
      *
      * @param localSymbol 合约
      * @param price       价格
@@ -119,7 +130,7 @@ public class Action {
     }
 
     /**
-     * 卖出开仓
+     * 提交卖出开仓限价委托。
      *
      * @param localSymbol 合约
      * @param price       价格
@@ -127,27 +138,27 @@ public class Action {
      */
     public synchronized void sellOpen(String localSymbol, double price, int volume) {
         if (volume <= 0) {
-            log.info("sellOpen:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this sellOpen", App.instance().tradingDay(), localSymbol, price, volume);
+            log.info("sellOpen:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this sellOpen", tradingDay(), localSymbol, price, volume);
             return;
         }
         submitOpenShort(localSymbol, price, volume);
-        log.info("sellOpen:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
+        log.info("sellOpen:tradingDay={},localSymbol={},price={},volume={}", tradingDay(), localSymbol, price, volume);
     }
 
     public synchronized OrderHandle submitOpenShort(String localSymbol, double price, int volume) {
         requirePositiveVolume(volume);
         ensureTradingReadyForOpen(localSymbol);
-        return requireTradingApi("open position").submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, true);
+        return requireTdApiForOrder("open position").submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, true);
     }
 
     public synchronized OrderHandle submitOpenShort(String localSymbol, double price, int volume, String orderRef) {
         requirePositiveVolume(volume);
         ensureTradingReadyForOpen(localSymbol);
-        return requireTradingApi("open position").submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, true, orderRef);
+        return requireTdApiForOrder("open position").submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, true, orderRef);
     }
 
     /**
-     * 开空头仓位，等价于sellOpen
+     * 提交卖出开仓限价委托，等同于 {@link #sellOpen}。
      *
      * @param localSymbol 合约
      * @param price       价格
@@ -173,12 +184,8 @@ public class Action {
         }
     }
 
-    /**
-     * Fails before issuing a CTP request when the trading front is unavailable.
-     * This avoids mapping a dormant session's CTP -1 result to a misleading
-     * generic network connection failure.
-     */
-    private TdApi requireTradingApi(String operation) {
+    /** 报撤单需要 TD 已完成对账且已启用策略回报分发。 */
+    private TdApi requireTdApiForOrder(String operation) {
         if (tdApi == null) {
             throw new IllegalStateException(operation + " is unavailable because the trading API is disabled");
         }
@@ -189,7 +196,8 @@ public class Action {
         return tdApi;
     }
 
-    private TdApi requireTradingSession(String operation) {
+    /** 账户查询只要求 TD 会话已完成对账，策略初始化期间也可以调用。 */
+    private TdApi requireTdApiForQuery(String operation) {
         if (tdApi == null) {
             throw new IllegalStateException(operation + " is unavailable because the trading API is disabled");
         }
@@ -207,7 +215,7 @@ public class Action {
     }
 
     /**
-     * 买入平仓
+     * 提交买入平仓限价委托。
      *
      * @param localSymbol 合约
      * @param price       价格
@@ -215,25 +223,25 @@ public class Action {
      */
     public synchronized void buyClose(String localSymbol, double price, int volume) {
         if (volume <= 0) {
-            log.info("buyClose:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this buyClose", App.instance().tradingDay(), localSymbol, price, volume);
+            log.info("buyClose:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this buyClose", tradingDay(), localSymbol, price, volume);
             return;
         }
         submitCloseShort(localSymbol, price, volume);
-        log.info("buyClose:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
+        log.info("buyClose:tradingDay={},localSymbol={},price={},volume={}", tradingDay(), localSymbol, price, volume);
     }
 
     public synchronized OrderHandle submitCloseShort(String localSymbol, double price, int volume) {
         requirePositiveVolume(volume);
-        return requireTradingApi("close position").submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, false);
+        return requireTdApiForOrder("close position").submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, false);
     }
 
     public synchronized OrderHandle submitCloseShort(String localSymbol, double price, int volume, String orderRef) {
         requirePositiveVolume(volume);
-        return requireTradingApi("close position").submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, false, orderRef);
+        return requireTdApiForOrder("close position").submitOrder(exchange(localSymbol), symbol(localSymbol), true, price, volume, false, orderRef);
     }
 
     /**
-     * 平掉持有的空头仓位，等价于买入平仓
+     * 提交买入平仓限价委托，等同于 {@link #buyClose}。
      *
      * @param localSymbol 合约
      * @param price       价格
@@ -245,7 +253,7 @@ public class Action {
 
 
     /**
-     * 卖出平仓
+     * 提交卖出平仓限价委托。
      *
      * @param localSymbol 合约
      * @param price       价格
@@ -253,21 +261,21 @@ public class Action {
      */
     public synchronized void sellClose(String localSymbol, double price, int volume) {
         if (volume <= 0) {
-            log.info("sellClose:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this sellClose", App.instance().tradingDay(), localSymbol, price, volume);
+            log.info("sellClose:tradingDay={},localSymbol={},price={},volume={},volume<=0,ignore this sellClose", tradingDay(), localSymbol, price, volume);
             return;
         }
         submitCloseLong(localSymbol, price, volume);
-        log.info("sellClose:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
+        log.info("sellClose:tradingDay={},localSymbol={},price={},volume={}", tradingDay(), localSymbol, price, volume);
     }
 
     public synchronized OrderHandle submitCloseLong(String localSymbol, double price, int volume) {
         requirePositiveVolume(volume);
-        return requireTradingApi("close position").submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, false);
+        return requireTdApiForOrder("close position").submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, false);
     }
 
     public synchronized OrderHandle submitCloseLong(String localSymbol, double price, int volume, String orderRef) {
         requirePositiveVolume(volume);
-        return requireTradingApi("close position").submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, false, orderRef);
+        return requireTdApiForOrder("close position").submitOrder(exchange(localSymbol), symbol(localSymbol), false, price, volume, false, orderRef);
     }
 
     /** Reserve a CTP OrderRef so the strategy can durably record intent before sending the order. */
@@ -276,7 +284,7 @@ public class Action {
     }
 
     /**
-     * 平掉持有的多头仓位，等价于卖出平仓
+     * 提交卖出平仓限价委托，等同于 {@link #sellClose}。
      *
      * @param localSymbol 合约
      * @param price       价格
@@ -288,8 +296,7 @@ public class Action {
 
 
     /**
-     * 平仓
-     * 即平掉当前合约的所有仓位
+     * 按查询到的多头和空头持仓手数，分别提交该合约的平仓限价委托。
      *
      * @param localSymbol 合约
      * @param price       价格
@@ -312,14 +319,11 @@ public class Action {
         if (shortVolume != 0) {
             closeShort(localSymbol, price, shortVolume);
         }
-        log.info("close:tradingDay={},localSymbol={},price={}", App.instance().tradingDay(), localSymbol, price);
+        log.info("close:tradingDay={},localSymbol={},price={}", tradingDay(), localSymbol, price);
     }
 
     /**
-     * 转多
-     * <p>
-     * 1.如果当前存在空头仓位，则以传入价格平掉所有空头仓位。
-     * 2.以传入价格开对应的多头仓位
+     * 按现有空头手数提交买平委托，随后按 volume 提交买开委托。后续成交由交易所回报。
      *
      * @param localSymbol 合约
      * @param price       买开的价格
@@ -337,13 +341,11 @@ public class Action {
             closeShort(localSymbol, price, shortVolume);
         }
         openLong(localSymbol, price, volume);
-        log.info("switchLong:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
+        log.info("switchLong:tradingDay={},localSymbol={},price={},volume={}", tradingDay(), localSymbol, price, volume);
     }
 
     /**
-     * 转空
-     * 1.如果当前存在多头仓位，则以传入价格平掉所有多头仓位
-     * 2.以传入价格开对应的空头仓位
+     * 按现有多头手数提交卖平委托，随后按 volume 提交卖开委托。后续成交由交易所回报。
      *
      * @param localSymbol 合约
      * @param price       价格
@@ -361,19 +363,19 @@ public class Action {
             closeLong(localSymbol, price, longVolume);
         }
         openShort(localSymbol, price, volume);
-        log.info("switchShort:tradingDay={},localSymbol={},price={},volume={}", App.instance().tradingDay(), localSymbol, price, volume);
+        log.info("switchShort:tradingDay={},localSymbol={},price={},volume={}", tradingDay(), localSymbol, price, volume);
     }
 
 
     /**
-     * 撤单
+     * 按交易所报单编号提交撤单请求。
      *
      * @param orderId     订单ID
      * @param localSymbol 合约
      */
     public synchronized void cancel(String orderId, String localSymbol) {
         submitCancel(orderId, localSymbol);
-        log.info("cancel:tradingDay={},orderId={},localSymbol={}", App.instance().tradingDay(), orderId, localSymbol);
+        log.info("cancel:tradingDay={},orderId={},localSymbol={}", tradingDay(), orderId, localSymbol);
     }
 
     /**
@@ -384,21 +386,21 @@ public class Action {
         if (StringUtils.isBlank(orderId)) {
             throw new IllegalArgumentException("exchange order id is blank");
         }
-        return requireTradingApi("cancel order").orderCancel(orderId, exchange(localSymbol), symbol(localSymbol))
+        return requireTdApiForOrder("cancel order").orderCancel(orderId, exchange(localSymbol), symbol(localSymbol))
             .thenApply(ignored -> null);
     }
 
     /**
-     * 全撤
+     * 查询当前账户的活动委托并逐笔请求撤单。
      */
     public synchronized void cancelAll() {
         List<Order> orders = queryOrder(null, null, null);
         List<Order> needCancelOrders = orders.stream().filter(o -> o.getStatus() != null
             && o.getStatus().isActive()).toList();
         for (Order order : needCancelOrders) {
-            requireTradingApi("cancel order").orderCancel(order.getOrderId(), order.getExchange().name(), order.getSymbol());
+            requireTdApiForOrder("cancel order").orderCancel(order.getOrderId(), order.getExchange().name(), order.getSymbol());
         }
-        log.info("cancelAll:tradingDay={},orderCount={}", App.instance().tradingDay(), needCancelOrders.size());
+        log.info("cancelAll:tradingDay={},orderCount={}", tradingDay(), needCancelOrders.size());
     }
 
     /**
@@ -407,7 +409,7 @@ public class Action {
      * @return 返回当前账户信息，包含权益/保证金占用/可用余额
      */
     public synchronized Account queryAccount() {
-        String res = justDoCall(requireTradingSession("query account").qryTradingAccount());
+        String res = justDoCall(requireTdApiForQuery("query account").qryTradingAccount());
         if (StringUtils.isBlank(res)) {
             return null;
         }
@@ -419,12 +421,12 @@ public class Action {
      * 查询当前账户的报单信息
      *
      * @param localSymbol 合约  可以为空
-     * @param from        时间-开始  可以为空
-     * @param to          时间-结束  可以为空
+     * @param from        保留参数，当前查询按合约返回交易日内的报单
+     * @param to          保留参数，与 from 一同忽略
      * @return 符合条件的报单信息
      */
     public synchronized List<Order> queryOrder(String localSymbol, LocalDateTime from, LocalDateTime to) {
-        String res = justDoCall(requireTradingSession("query order").qryOrder(symbol(localSymbol), null, null));
+        String res = justDoCall(requireTdApiForQuery("query order").qryOrder(symbol(localSymbol), null, null));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return Lists.newArrayList();
         }
@@ -438,7 +440,7 @@ public class Action {
     }
 
     public synchronized Order queryOrder(String orderId){
-        String res = justDoCall(requireTradingSession("query order").qryOrder(orderId));
+        String res = justDoCall(requireTdApiForQuery("query order").qryOrder(orderId));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return null;
         }
@@ -470,7 +472,7 @@ public class Action {
      * @return 符合条件的成交信息
      */
     public synchronized List<Trade> queryTrade(String localSymbol, LocalDateTime from, LocalDateTime to) {
-        String res = justDoCall(requireTradingSession("query trade").qryTrade(symbol(localSymbol), TimeUtils.formatDate(from), TimeUtils.formatDate(to)));
+        String res = justDoCall(requireTdApiForQuery("query trade").qryTrade(symbol(localSymbol), TimeUtils.formatDate(from), TimeUtils.formatDate(to)));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return Lists.newArrayList();
         }
@@ -490,7 +492,7 @@ public class Action {
      * @return 符合条件的持仓信息
      */
     public synchronized List<Position> queryPosition(String localSymbol) {
-        String res = justDoCall(requireTradingSession("query position").qryInvestorPosition(symbol(localSymbol)));
+        String res = justDoCall(requireTdApiForQuery("query position").qryInvestorPosition(symbol(localSymbol)));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return Lists.newArrayList();
         }
@@ -506,7 +508,7 @@ public class Action {
     }
 
     public synchronized List<PositionDetail> queryPositionDetail(String localSymbol) {
-        String res = justDoCall(requireTradingSession("query position detail").qryInvestorPositionDetail(symbol(localSymbol)));
+        String res = justDoCall(requireTdApiForQuery("query position detail").qryInvestorPositionDetail(symbol(localSymbol)));
         if (StringUtils.isBlank(res) || Constants.nullStr(res)) {
             return Lists.newArrayList();
         }

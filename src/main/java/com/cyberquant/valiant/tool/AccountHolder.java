@@ -1,5 +1,6 @@
 package com.cyberquant.valiant.tool;
 
+import com.cyberquant.valiant.Action;
 import com.cyberquant.valiant.App;
 import com.cyberquant.valiant.LifeCycle;
 import com.cyberquant.valiant.type.Account;
@@ -16,6 +17,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -27,7 +29,7 @@ public class AccountHolder implements LifeCycle {
 
     @Setter
     @Getter
-    private Account account;
+    private volatile Account account;
 
     private List<Position> positions;
 
@@ -35,10 +37,17 @@ public class AccountHolder implements LifeCycle {
 
     private ScheduledExecutorService scheduler;
 
-    private final int refreshPeriod;
+    private App app;
+    private final int refreshIntervalSeconds;
 
-    public AccountHolder(int refreshPeriod) {
-        this.refreshPeriod = refreshPeriod;
+    /** 兼容先创建工具再配置应用的用法，首次初始化时绑定当前 App。 */
+    public AccountHolder(int refreshIntervalSeconds) {
+        this.refreshIntervalSeconds = refreshIntervalSeconds;
+    }
+
+    public AccountHolder(App app, int refreshIntervalSeconds) {
+        this(refreshIntervalSeconds);
+        this.app = Objects.requireNonNull(app, "app");
     }
 
     public synchronized List<Position> getPositions(String symbol) {
@@ -81,29 +90,36 @@ public class AccountHolder implements LifeCycle {
             .map(AccountHolder::copyPositionDetail).collect(Collectors.toCollection(ArrayList::new));
     }
 
-    private Runnable refresh() {
-        return () -> {
-            try {
-                if (!isInTradingTime(LocalTime.now())) {
-                    log.debug("not in trading time, ignore account refresh");
+    void refreshFromBroker(ScheduledExecutorService worker, LocalTime now) {
+        try {
+            if (!isAccountRefreshTime(now)) {
+                log.debug("not in trading time, ignore account refresh");
+                return;
+            }
+            Action action = app.action();
+            if (action == null || worker.isShutdown()) {
+                return;
+            }
+            Account refreshedAccount = action.queryAccount();
+            Thread.sleep(500);
+            List<Position> refreshedPositions = action.queryPosition(null);
+            Thread.sleep(500);
+            List<PositionDetail> refreshedDetails = action.queryPositionDetail(null);
+            synchronized (this) {
+                if (scheduler != worker) {
                     return;
                 }
-                Account refreshedAccount = App.instance().action().queryAccount();
-                Thread.sleep(500);
-                List<Position> refreshedPositions = App.instance().action().queryPosition(null);
-                Thread.sleep(500);
-                List<PositionDetail> refreshedDetails = App.instance().action().queryPositionDetail(null);
                 reconcile(refreshedAccount, refreshedPositions, refreshedDetails);
-                log.info("account position refresh success");
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            } catch (Throwable e) {
-                log.error("account position refresh failed", e);
             }
-        };
+            log.info("account position refresh success");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Throwable e) {
+            log.error("account position refresh failed", e);
+        }
     }
 
-    private static boolean isInTradingTime(LocalTime time) {
+    private static boolean isAccountRefreshTime(LocalTime time) {
         boolean morning1 = !time.isBefore(LocalTime.of(8, 45)) && time.isBefore(LocalTime.of(10, 15));
         boolean morning2 = !time.isBefore(LocalTime.of(10, 30)) && time.isBefore(LocalTime.of(11, 30));
         boolean afternoon = !time.isBefore(LocalTime.of(13, 30)) && time.isBefore(LocalTime.of(15, 0));
@@ -113,26 +129,32 @@ public class AccountHolder implements LifeCycle {
     }
 
     @Override
-    public void init() {
-        scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
+    public synchronized void init() {
+        if (scheduler != null) {
+            return;
+        }
+        if (app == null) {
+            app = Objects.requireNonNull(App.instance(), "App must be configured before AccountHolder.init");
+        }
+        ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "account-holder-refresh");
             thread.setDaemon(true);
             return thread;
         });
-        scheduler.scheduleAtFixedRate(refresh(), 0, refreshPeriod, TimeUnit.SECONDS);
+        scheduler = worker;
+        worker.scheduleAtFixedRate(() -> refreshFromBroker(worker, LocalTime.now()),
+            0, refreshIntervalSeconds, TimeUnit.SECONDS);
         log.info("AccountHolder init success");
     }
 
     @Override
-    public void destroy() {
+    public synchronized void destroy() {
         if (scheduler != null) {
-            scheduler.shutdown();
+            scheduler.shutdownNow();
             scheduler = null;
         }
-        synchronized (this) {
-            positions = null;
-            positionDetails = null;
-        }
+        positions = null;
+        positionDetails = null;
         log.info("AccountHolder destroy success");
     }
 

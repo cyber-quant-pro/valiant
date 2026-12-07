@@ -17,9 +17,9 @@ public class BarSessionCalendarTest {
 
     @Test
     public void standardExchangeUsesFifteenHundredClose() {
-        assertEquals(LocalDateTime.of(2026, 7, 17, 14, 59), calendar.aggregateCutoff(BarType.TAIL,
+        assertEquals(LocalDateTime.of(2026, 7, 17, 14, 59), calendar.barEndExclusive(BarType.TAIL,
             "20260717", Exchange.CZCE, "FG609", null));
-        assertEquals(LocalDateTime.of(2026, 7, 17, 15, 0), calendar.aggregateCutoff(BarType.DAY,
+        assertEquals(LocalDateTime.of(2026, 7, 17, 15, 0), calendar.barEndExclusive(BarType.DAY,
             "20260717", Exchange.CZCE, "FG609", null));
     }
 
@@ -28,9 +28,9 @@ public class BarSessionCalendarTest {
         Contract contract = Contract.builder().symbol("T2609").exchange(Exchange.CFFEX)
             .expireDate(LocalDateTime.of(2026, 9, 11, 0, 0)).build();
 
-        assertEquals(LocalDateTime.of(2026, 7, 17, 15, 14), calendar.aggregateCutoff(BarType.TAIL,
+        assertEquals(LocalDateTime.of(2026, 7, 17, 15, 14), calendar.barEndExclusive(BarType.TAIL,
             "20260717", Exchange.CFFEX, "T2609", contract));
-        assertEquals(LocalDateTime.of(2026, 7, 17, 15, 15), calendar.aggregateCutoff(BarType.DAY,
+        assertEquals(LocalDateTime.of(2026, 7, 17, 15, 15), calendar.barEndExclusive(BarType.DAY,
             "20260717", Exchange.CFFEX, "T2609", contract));
     }
 
@@ -39,15 +39,15 @@ public class BarSessionCalendarTest {
         Contract contract = Contract.builder().symbol("T2609").exchange(Exchange.CFFEX)
             .expireDate(LocalDateTime.of(2026, 9, 11, 0, 0)).build();
 
-        assertEquals(LocalDateTime.of(2026, 9, 11, 11, 29), calendar.aggregateCutoff(BarType.TAIL,
+        assertEquals(LocalDateTime.of(2026, 9, 11, 11, 29), calendar.barEndExclusive(BarType.TAIL,
             "20260911", Exchange.CFFEX, "T2609", contract));
-        assertEquals(LocalDateTime.of(2026, 9, 11, 11, 30), calendar.aggregateCutoff(BarType.DAY,
+        assertEquals(LocalDateTime.of(2026, 9, 11, 11, 30), calendar.barEndExclusive(BarType.DAY,
             "20260911", Exchange.CFFEX, "T2609", contract));
     }
 
     @Test
     public void treasuryWithoutExpiryFailsClosed() {
-        IllegalStateException error = assertThrows(IllegalStateException.class, () -> calendar.aggregateCutoff(
+        IllegalStateException error = assertThrows(IllegalStateException.class, () -> calendar.barEndExclusive(
             BarType.DAY, "20260717", Exchange.CFFEX, "T2609", null));
 
         assertEquals("missing expiry for CFFEX treasury contract: T2609", error.getMessage());
@@ -55,7 +55,7 @@ public class BarSessionCalendarTest {
 
     @Test
     public void unsupportedProxyExchangeFailsClosed() {
-        assertThrows(IllegalStateException.class, () -> calendar.aggregateCutoff(BarType.DAY,
+        assertThrows(IllegalStateException.class, () -> calendar.barEndExclusive(BarType.DAY,
             "20260717", Exchange.CTP, "FG609", null));
     }
 

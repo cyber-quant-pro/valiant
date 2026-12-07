@@ -257,10 +257,7 @@ public class DispatcherTest {
     public void destroyTerminatesBarScheduler() throws Exception {
         JSONObject config = new JSONObject();
         config.put("pattern", "test");
-        App app = App.useConfig("bar-scheduler-test", config);
-        Field tradingDayField = App.class.getDeclaredField("tradingDay");
-        tradingDayField.setAccessible(true);
-        tradingDayField.set(app, LocalDateTime.now());
+        App.useConfig("bar-scheduler-test", config);
         Dispatcher dispatcher = new Dispatcher(List.of());
         dispatcher.init();
 
@@ -303,7 +300,7 @@ public class DispatcherTest {
         last.setTurnover(16_500D);
         last.setOpenInterest(103);
 
-        Bar bar = dispatcher.buildBar(List.of(first, last), minute);
+        Bar bar = dispatcher.buildMinuteBar(List.of(first, last), minute);
 
         assertEquals(minute, bar.getTime());
         assertEquals(BarType.MINUTE, bar.getType());
@@ -336,7 +333,7 @@ public class DispatcherTest {
         legacy.setTradingDay("20260716");
         legacy.setCumulativeTurnover(0D);
         legacy.setTurnoverAvailable(false);
-        Field field = Dispatcher.class.getDeclaredField("lastMBarMap");
+        Field field = Dispatcher.class.getDeclaredField("lastMinuteBarBySymbol");
         field.setAccessible(true);
         ((Map<String, Bar>) field.get(dispatcher)).put("FG509", legacy);
         Tick first = tick("FG509", minute.withSecond(1), 100D, 10);
@@ -347,7 +344,7 @@ public class DispatcherTest {
         Tick last = tick("FG509", minute.withSecond(59), 101D, 15);
         last.setTurnover(16_500D);
 
-        Bar result = dispatcher.buildBar(List.of(first, last), minute);
+        Bar result = dispatcher.buildMinuteBar(List.of(first, last), minute);
 
         assertEquals(9_500D, result.getTurnover(), 0D);
         assertTrue(result.isTurnoverAvailable());
@@ -362,7 +359,7 @@ public class DispatcherTest {
         previous.setTradingDay("20260716");
         previous.setCumulativeTurnover(10_000D);
         previous.setTurnoverAvailable(true);
-        Field field = Dispatcher.class.getDeclaredField("lastMBarMap");
+        Field field = Dispatcher.class.getDeclaredField("lastMinuteBarBySymbol");
         field.setAccessible(true);
         ((Map<String, Bar>) field.get(dispatcher)).put("SH610", previous);
         Tick first = tick("SH610", minute.withSecond(1), 100D, 10);
@@ -370,7 +367,7 @@ public class DispatcherTest {
         Tick last = tick("SH610", minute.withSecond(59), 101D, 15);
         last.setTurnover(125D);
 
-        Bar result = dispatcher.buildBar(List.of(first, last), minute);
+        Bar result = dispatcher.buildMinuteBar(List.of(first, last), minute);
 
         assertEquals(25D, result.getTurnover(), 0D);
         assertTrue(result.isTurnoverAvailable());

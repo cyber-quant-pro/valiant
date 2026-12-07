@@ -22,7 +22,6 @@ import com.cyberquant.valiant.type.Position;
 import com.cyberquant.valiant.type.PositionDetail;
 import com.cyberquant.valiant.type.Trade;
 import com.cyberquant.valiant.utils.ContractUtils;
-import com.cyberquant.valiant.utils.PostUtils;
 import com.cyberquant.valiant.utils.RequestUtils;
 import com.cyberquant.valiant.utils.SymbolUtils;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
@@ -57,19 +56,13 @@ public class TdApi implements LifeCycle {
 
     private static final long ORDER_CONTEXT_RETENTION_SECONDS = 60;
 
-    private static final int ORDER_NOTIFICATION_QUEUE_CAPACITY = 100;
-
-    private static final long ORDER_NOTIFICATION_SHUTDOWN_TIMEOUT_SECONDS = 5;
-
-    private static final long ORDER_NOTIFICATION_FORCE_SHUTDOWN_TIMEOUT_SECONDS = 6;
+    private static final long RECOVERY_SHUTDOWN_TIMEOUT_SECONDS = 5;
 
     private static final int STRATEGY_EVENT_BUFFER_CAPACITY = 1_024;
 
     private static final int RECOVERY_QUEUE_CAPACITY = 4;
 
     private final App app;
-
-    private final ThreadPoolExecutor orderNotificationExecutor;
 
     private final ThreadPoolExecutor recoveryExecutor;
 
@@ -116,7 +109,6 @@ public class TdApi implements LifeCycle {
     public TdApi(App app) {
         this.app = app;
         this.connectInfo = app.config().getJSONObject("connectInfo");
-        this.orderNotificationExecutor = createOrderNotificationExecutor();
         this.recoveryExecutor = createRecoveryExecutor();
     }
 
@@ -184,38 +176,9 @@ public class TdApi implements LifeCycle {
             pendingOrders.clear();
             ownedOrderRefs.clear();
             ownedOrderSysIds.clear();
-            shutdownOrderNotificationExecutor();
-            shutdownExecutor(recoveryExecutor, "trading recovery executor");
+            shutdownRecoveryExecutor();
         }
         log.info("tdApi destroy success");
-    }
-
-    private void shutdownOrderNotificationExecutor() {
-        orderNotificationExecutor.shutdown();
-        try {
-            if (!orderNotificationExecutor.awaitTermination(ORDER_NOTIFICATION_SHUTDOWN_TIMEOUT_SECONDS,
-                TimeUnit.SECONDS)) {
-                int droppedNotifications = orderNotificationExecutor.shutdownNow().size();
-                log.error("order notification executor forced to stop, droppedNotifications={}", droppedNotifications);
-                if (!orderNotificationExecutor.awaitTermination(ORDER_NOTIFICATION_FORCE_SHUTDOWN_TIMEOUT_SECONDS,
-                    TimeUnit.SECONDS)) {
-                    throw new IllegalStateException("order notification executor did not terminate");
-                }
-            }
-        } catch (InterruptedException e) {
-            orderNotificationExecutor.shutdownNow();
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("interrupted while stopping order notification executor", e);
-        }
-    }
-
-    private static ThreadPoolExecutor createOrderNotificationExecutor() {
-        ThreadFactory threadFactory = new ThreadFactoryBuilder().setNameFormat("order-notification-%d")
-            .setDaemon(true).setUncaughtExceptionHandler((thread, throwable) ->
-                log.error("order notification executor uncaught exception", throwable)).build();
-        return new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-            new ArrayBlockingQueue<>(ORDER_NOTIFICATION_QUEUE_CAPACITY), threadFactory,
-            new ThreadPoolExecutor.AbortPolicy());
     }
 
     private static ThreadPoolExecutor createRecoveryExecutor() {
@@ -226,30 +189,16 @@ public class TdApi implements LifeCycle {
             new ArrayBlockingQueue<>(RECOVERY_QUEUE_CAPACITY), threadFactory, new ThreadPoolExecutor.AbortPolicy());
     }
 
-    private static void shutdownExecutor(ThreadPoolExecutor executor, String name) {
-        executor.shutdown();
+    private void shutdownRecoveryExecutor() {
+        recoveryExecutor.shutdown();
         try {
-            if (!executor.awaitTermination(ORDER_NOTIFICATION_SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                int dropped = executor.shutdownNow().size();
-                log.error("{} forced to stop, droppedTasks={}", name, dropped);
+            if (!recoveryExecutor.awaitTermination(RECOVERY_SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                int dropped = recoveryExecutor.shutdownNow().size();
+                log.error("trading recovery executor forced to stop, droppedTasks={}", dropped);
             }
         } catch (InterruptedException e) {
-            executor.shutdownNow();
+            recoveryExecutor.shutdownNow();
             Thread.currentThread().interrupt();
-        }
-    }
-
-    boolean enqueueOrderFailureNotification(String localSymbol, Offset offset, Direction direction, int volume,
-        String reason) {
-        try {
-            orderNotificationExecutor.execute(() -> PostUtils.orderRejected(localSymbol, offset, direction, volume,
-                reason));
-            return true;
-        } catch (RejectedExecutionException e) {
-            int queueDepth = orderNotificationExecutor.getQueue().size();
-            log.error("order failure notification rejected, symbol={}, offset={}, direction={}, volume={}, "
-                + "queueDepth={}", localSymbol, offset, direction, volume, queueDepth, e);
-            return false;
         }
     }
 
@@ -873,7 +822,7 @@ public class TdApi implements LifeCycle {
                 int volume = pInputOrder.getVolumeTotalOriginal();
                 Offset offset = Objects.equals(pInputOrder.getCombOffsetFlag(), Ctp.THOST_FTDC_OF_Open)
                     ? Offset.OPEN : Offset.CLOSE;
-                enqueueOrderFailureNotification(localSymbol, offset, direction, volume, pRspInfo.getErrorMsg());
+                app.webhookNotifier().orderRejected(localSymbol, offset, direction, volume, pRspInfo.getErrorMsg());
             }
         }
 
@@ -908,9 +857,7 @@ public class TdApi implements LifeCycle {
                 return;
             }
             if (owned) {
-                TimeoutCanceller timeoutCanceller = App.instance().toolList().stream()
-                    .filter(t -> t instanceof TimeoutCanceller).map(t -> (TimeoutCanceller) t)
-                    .findFirst().orElse(null);
+                TimeoutCanceller timeoutCanceller = app.tool(TimeoutCanceller.class);
                 if (timeoutCanceller != null) {
                     timeoutCanceller.watch(JSON.toJSONString(pOrder));
                 }
@@ -1005,7 +952,7 @@ public class TdApi implements LifeCycle {
             pauseStrategyDispatch();
             transitionTo(TradingState.DISCONNECTED, "trading front disconnected: " + nReason);
             log.warn("event={} callback=OnFrontDisconnected reason={}", LogEvents.CTP_CALLBACK, nReason);
-            PostUtils.tradingDisconnected("CTP 回调原因码 " + nReason);
+            app.webhookNotifier().tradingDisconnected("CTP 回调原因码 " + nReason);
         }
 
         @Override
@@ -1141,7 +1088,7 @@ public class TdApi implements LifeCycle {
             if (deliveredTradeKeys.add(key)) {
                 log.debug("event={} callback=OnRtnTrade tradeId={} orderRef={}", LogEvents.CTP_CALLBACK,
                     trade.getTradeId(), trade.getOrderRef());
-                PostUtils.trade(trade);
+                app.webhookNotifier().trade(trade);
                 publishStrategyEvent(StrategyEvent.trade(trade, tradeEventSequence.incrementAndGet()));
             } else {
                 log.debug("ignore duplicate trade callback,tradeKey={}", key);

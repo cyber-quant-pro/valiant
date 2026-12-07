@@ -1,8 +1,11 @@
 package com.cyberquant.valiant.type;
 
 import com.alibaba.fastjson2.JSONObject;
+import com.cyberquant.valiant.App;
+import com.cyberquant.valiant.adapter.MdApi;
 import org.junit.Test;
 
+import java.lang.reflect.Field;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -38,6 +41,40 @@ public class TickTest {
     }
 
     @Test
+    public void czceUsesTheOwningAppDayWhileLegacyParsingUsesTheCurrentAppDay() throws Exception {
+        Field currentApp = App.class.getDeclaredField("app");
+        currentApp.setAccessible(true);
+        App previous = App.instance();
+        try {
+            App owner = appWithTradingDay("tick-owner", "20260720");
+            appWithTradingDay("tick-other", "20260721");
+            JSONObject data = validTick();
+            data.put("exchangeID", "CZCE");
+            data.put("actionDay", "20260716");
+
+            assertEquals("20260720", Tick.from(data, owner::tradingDay).getTradingDay());
+            assertEquals("20260721", Tick.from(data).getTradingDay());
+        } finally {
+            currentApp.set(null, previous);
+        }
+    }
+
+    @Test
+    public void onlyCzceReadsTheSessionDayAndUsesTheQuoteDayIfUnavailable() {
+        JSONObject data = validTick();
+        data.put("actionDay", "20260716");
+        assertEquals("20260717", Tick.from(data, () -> {
+            throw new AssertionError("DCE must not query the session trading day");
+        }).getTradingDay());
+
+        data.put("exchangeID", "CZCE");
+        assertEquals("20260717", Tick.from(data, () -> null).getTradingDay());
+        assertEquals("20260717", Tick.from(data, () -> {
+            throw new IllegalStateException("session day unavailable");
+        }).getTradingDay());
+    }
+
+    @Test
     public void nonDceMissingActionDayIsRejectedInsteadOfUsingCurrentTime() {
         JSONObject data = validTick();
         data.put("exchangeID", "SHFE");
@@ -62,6 +99,19 @@ public class TickTest {
         data.put("updateMillisec", 1000);
 
         assertThrows(IllegalArgumentException.class, () -> Tick.from(data, RECEIVE_CLOCK));
+    }
+
+    private static App appWithTradingDay(String name, String tradingDay) throws ReflectiveOperationException {
+        App app = App.useConfig(name, new JSONObject());
+        Field md = App.class.getDeclaredField("mdApi");
+        md.setAccessible(true);
+        md.set(app, new MdApi(app) {
+            @Override
+            public String getTradingDay() {
+                return tradingDay;
+            }
+        });
+        return app;
     }
 
     private static JSONObject validTick() {

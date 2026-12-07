@@ -154,7 +154,7 @@ public final class WebApiSupport {
     }
 
     /**
-     * 时间戳和写操作幂等键校验器。
+     * 检查请求时间戳是否处于允许的时间窗口。写操作的幂等键由 {@link IdempotencyCache} 校验。
      */
     public static final class ReplayGuard {
 

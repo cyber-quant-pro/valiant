@@ -156,6 +156,10 @@ public class AutoSchedulerTest {
 
         app.destroy();
         assertEquals("dependency must be retained while callbacks run", 1L, toolDestroyed.getCount());
+        app.stop();
+        app.destroy();
+        assertEquals("a second shutdown cannot release a live dependency", 1L, toolDestroyed.getCount());
+        assertEquals("ERROR", app.runtimeHealth().lifecycleStatus().name());
 
         callbacksStopped.complete(null);
         assertTrue("dependency should be released after callbacks stop",

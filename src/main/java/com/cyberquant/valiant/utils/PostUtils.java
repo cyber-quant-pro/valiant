@@ -5,6 +5,8 @@ import com.cyberquant.valiant.type.Direction;
 import com.cyberquant.valiant.type.Offset;
 import com.cyberquant.valiant.type.Trade;
 
+import java.util.function.Consumer;
+
 /**
  * Compatibility facade for operational notifications.
  *
@@ -21,41 +23,37 @@ public final class PostUtils {
     }
 
     public static void orderRejected(String localSymbol, Offset offset, Direction direction, int volume, String reason) {
-        notify("order_rejected", "报单被拒绝", "warning", "合约：" + localSymbol + "；方向：" + direction
-            + "；开平：" + offset + "；数量：" + volume + "；原因：" + reason);
+        send(notifier -> notifier.orderRejected(localSymbol, offset, direction, volume, reason));
     }
 
     public static void orderTimeout(String localSymbol, Offset offset, Direction direction, int volume, String reason) {
-        notify("order_timeout", "订单超时", "warning", "合约：" + localSymbol + "；方向：" + direction
-            + "；开平：" + offset + "；数量：" + volume + "；原因：" + reason);
+        send(notifier -> notifier.orderTimeout(localSymbol, offset, direction, volume, reason));
     }
 
     public static void trade(Trade trade) {
-        String localSymbol = trade.getSymbol() + (trade.getExchange() == null ? "" : "." + trade.getExchange());
-        notify("trade", "成交回报", "info", "合约：" + localSymbol + "；方向：" + trade.getDirection()
-            + "；开平：" + trade.getOffset() + "；数量：" + trade.getVolume() + "；价格：" + trade.getPrice());
+        send(notifier -> notifier.trade(trade));
     }
 
     public static void runtimeError(String component, String reason) {
-        notify("runtime_error", "策略运行异常", "warning", "组件：" + component + "；原因：" + reason);
+        send(notifier -> notifier.runtimeError(component, reason));
     }
 
     public static void tradingDisconnected(String reason) {
-        notify("trading_disconnected", "交易前置断开", "warning", "前置：CTP TD；原因：" + reason + "；将按重连策略恢复");
+        send(notifier -> notifier.tradingDisconnected(reason));
     }
 
     public static void lifecycleReady(String reason) {
-        notify("lifecycle_ready", "策略已就绪", "info", "状态：Ready；原因：" + reason);
+        send(notifier -> notifier.lifecycleReady(reason));
     }
 
     public static void post(String title, String content) {
-        notify("custom", title, "info", content);
+        send(notifier -> notifier.notify("custom", title, "info", content));
     }
 
-    private static void notify(String eventType, String title, String severity, String content) {
+    private static void send(Consumer<WebhookNotifier> notification) {
         App current = App.instance();
         if (current != null) {
-            current.webhookNotifier().notify(eventType, title, severity, content);
+            notification.accept(current.webhookNotifier());
         }
     }
 }

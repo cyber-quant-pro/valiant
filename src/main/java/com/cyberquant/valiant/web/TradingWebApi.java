@@ -21,7 +21,9 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.time.LocalDateTime;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * 对外提供现有交易动作的 Web API。
@@ -32,14 +34,20 @@ public final class TradingWebApi implements WebApi {
     private static final Set<String> ALLOWED_ACTIONS = Set.of("buyOpen", "buyClose", "sellOpen", "sellClose",
         "cancel", "cancelAll", "queryOrder", "queryTrade", "queryPosition", "queryAccount");
 
-    private final App app;
+    private final String appName;
     private final String authenticationToken;
-    private final ReplayGuard replayGuard = new ReplayGuard();
+    private final Supplier<Action> currentAction;
+    private final ReplayGuard timestampGuard = new ReplayGuard();
     private final IdempotencyCache idempotencyCache = new IdempotencyCache();
 
     public TradingWebApi(App app, String authenticationToken) {
-        this.app = java.util.Objects.requireNonNull(app, "app");
+        this(Objects.requireNonNull(app, "app").name(), authenticationToken, app::action);
+    }
+
+    TradingWebApi(String appName, String authenticationToken, Supplier<Action> currentAction) {
+        this.appName = Objects.requireNonNull(appName, "appName");
         this.authenticationToken = authenticationToken;
+        this.currentAction = Objects.requireNonNull(currentAction, "currentAction");
     }
 
     @Override
@@ -51,7 +59,7 @@ public final class TradingWebApi implements WebApi {
     }
 
     private void handleAction(HttpExchange exchange) throws IOException {
-        try (WebApiSupport.RequestLog ignored = WebApiSupport.beginRequest(log, exchange, app.name(), app.name())) {
+        try (WebApiSupport.RequestLog ignored = WebApiSupport.beginRequest(log, exchange, appName, appName)) {
             handleActionRequest(exchange);
         }
     }
@@ -72,7 +80,7 @@ public final class TradingWebApi implements WebApi {
             if (!ALLOWED_ACTIONS.contains(methodName)) {
                 throw new NoSuchMethodException("Method " + methodName + " is not allowed");
             }
-            replayGuard.validateTimestamp(exchange);
+            timestampGuard.validateTimestamp(exchange);
             if (!methodName.startsWith("query")) {
                 invokeIdempotently(exchange, request, methodName, payload.fingerprint());
                 return;
@@ -139,7 +147,7 @@ public final class TradingWebApi implements WebApi {
             }
             arguments[index] = convertValue(value, parameterTypes[index], parameterNames[index]);
         }
-        Object result = targetMethod.invoke(app.action(), arguments);
+        Object result = targetMethod.invoke(currentAction.get(), arguments);
         if (targetMethod.getReturnType() == Void.TYPE) {
             return Map.of("success", true, "result", "Operation completed");
         }

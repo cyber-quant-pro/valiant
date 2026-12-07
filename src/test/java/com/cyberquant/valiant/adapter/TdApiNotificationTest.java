@@ -4,7 +4,12 @@ import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.gallant.CThostFtdcInputOrderField;
 import com.cyberquant.gallant.CThostFtdcRspInfoField;
 import com.cyberquant.valiant.App;
-import com.sun.net.httpserver.HttpServer;
+import com.cyberquant.valiant.utils.WebhookNotifier;
+import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+import okio.Buffer;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -12,15 +17,14 @@ import ch.qos.logback.core.read.ListAppender;
 import org.junit.Test;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
@@ -52,34 +56,51 @@ public class TdApiNotificationTest {
     public void slowWebhookDoesNotBlockCtpCallbackSubmission() throws Exception {
         CountDownLatch requestStarted = new CountDownLatch(1);
         CountDownLatch releaseResponse = new CountDownLatch(1);
-        HttpServer server = createSlowServer(requestStarted, releaseResponse);
-        TdApi tdApi = createTdApi(server);
+        CompletableFuture<String> deliveredBody = new CompletableFuture<>();
+        App app = App.useConfig("td-notification-test", JSONObject.of("connectInfo", new JSONObject(),
+            "webhook", JSONObject.of("enabled", true, "provider", "wecom", "url", "https://example.invalid/webhook")));
+        interceptDelivery(app.webhookNotifier(), requestStarted, releaseResponse, deliveredBody);
+        TdApi tdApi = new TdApi(app);
+        // 重设进程默认实例后，旧 TD 回调仍须投递给创建它的 App。
+        App currentDefault = App.useConfig("other-td-app", new JSONObject());
         Logger logger = (Logger) LoggerFactory.getLogger(TdApi.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         logger.addAppender(appender);
-        CThostFtdcInputOrderField inputOrder = inputOrder();
-        CThostFtdcRspInfoField responseInfo = responseInfo();
-        registerPendingOrder(tdApi);
-        FutureTask<Void> callbackTask = invokeOrderInsertError(tdApi, inputOrder, responseInfo);
 
         try {
+            registerPendingOrder(tdApi);
+            CThostFtdcInputOrderField inputOrder = inputOrder();
+            CThostFtdcRspInfoField responseInfo = responseInfo();
+            FutureTask<Void> callbackTask = new FutureTask<>(() -> {
+                invokeCallback(tdApi, "OnErrRtnOrderInsert",
+                    new Class<?>[] {CThostFtdcInputOrderField.class, CThostFtdcRspInfoField.class},
+                    inputOrder, responseInfo);
+                return null;
+            });
+            Thread callbackThread = new Thread(callbackTask, "ctp-callback-test");
+            callbackThread.setDaemon(true);
+            callbackThread.start();
+
             assertTrue(requestStarted.await(2, TimeUnit.SECONDS));
-            long waitStartedNanos = System.nanoTime();
             callbackTask.get(CALLBACK_RETURN_LIMIT_MILLIS, TimeUnit.MILLISECONDS);
-            long callbackWaitMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStartedNanos);
-            assertTrue("CTP callback remained blocked for " + callbackWaitMillis + "ms",
-                callbackWaitMillis < CALLBACK_RETURN_LIMIT_MILLIS);
+            assertFalse(deliveredBody.isDone());
+            releaseResponse.countDown();
+            String payload = deliveredBody.get(2, TimeUnit.SECONDS);
+            String content = JSONObject.parseObject(payload).getJSONObject("markdown").getString("content");
+            assertTrue(content.contains("td-notification-test"));
+            assertTrue(content.contains("order_rejected"));
+            assertTrue(content.contains("FG609.CZCE"));
+            assertTrue(content.contains("原因：rejected"));
         } finally {
             releaseResponse.countDown();
-            callbackTask.get(2, TimeUnit.SECONDS);
             tdApi.destroy();
-            server.stop(0);
+            app.webhookNotifier().close();
+            currentDefault.webhookNotifier().close();
             logger.detachAppender(appender);
             appender.stop();
         }
 
-        assertTrue(orderNotificationExecutor(tdApi).isTerminated());
         assertTrue("CTP order-insert rejections must be logged as errors", appender.list.stream()
             .anyMatch(event -> event.getLevel() == Level.ERROR
                 && event.getFormattedMessage().contains("callback=OnErrRtnOrderInsert")
@@ -120,27 +141,6 @@ public class TdApiNotificationTest {
         pendingOrders.put(REQUEST_ID, context);
     }
 
-    private static FutureTask<Void> invokeOrderInsertError(TdApi tdApi, CThostFtdcInputOrderField inputOrder,
-        CThostFtdcRspInfoField responseInfo) throws Exception {
-        Class<?> callbackClass = Class.forName(TdApi.class.getName() + "$CtpTraderCallback");
-        Object callback = allocateWithoutConstructor(callbackClass);
-        Field ownerField = callbackClass.getDeclaredField("this$0");
-        ownerField.setAccessible(true);
-        ownerField.set(callback, tdApi);
-        Method method = callbackClass.getDeclaredMethod("OnErrRtnOrderInsert", CThostFtdcInputOrderField.class,
-            CThostFtdcRspInfoField.class);
-        method.setAccessible(true);
-
-        FutureTask<Void> callbackTask = new FutureTask<>(() -> {
-            method.invoke(callback, inputOrder, responseInfo);
-            return null;
-        });
-        Thread callbackThread = new Thread(callbackTask, "ctp-callback-test");
-        callbackThread.setDaemon(true);
-        callbackThread.start();
-        return callbackTask;
-    }
-
     private static void invokeCallback(TdApi tdApi, String name, Class<?>[] parameterTypes, Object... arguments)
         throws Exception {
         Class<?> callbackClass = Class.forName(TdApi.class.getName() + "$CtpTraderCallback");
@@ -162,39 +162,27 @@ public class TdApiNotificationTest {
         return type.cast(allocateInstance.invoke(unsafe, type));
     }
 
-    private static HttpServer createSlowServer(CountDownLatch requestStarted, CountDownLatch releaseResponse)
-        throws Exception {
-        InetSocketAddress address = new InetSocketAddress(InetAddress.getLoopbackAddress(), 0);
-        HttpServer server = HttpServer.create(address, 0);
-        server.createContext("/webhook", exchange -> {
+    private static void interceptDelivery(WebhookNotifier notifier, CountDownLatch requestStarted,
+        CountDownLatch releaseResponse, CompletableFuture<String> deliveredBody) throws ReflectiveOperationException {
+        OkHttpClient client = new OkHttpClient.Builder().addInterceptor(chain -> {
+            Buffer body = new Buffer();
+            chain.request().body().writeTo(body);
             requestStarted.countDown();
             try {
-                releaseResponse.await(5, TimeUnit.SECONDS);
-                exchange.sendResponseHeaders(200, -1);
-            } catch (InterruptedException e) {
+                if (!releaseResponse.await(5, TimeUnit.SECONDS)) {
+                    throw new IOException("test did not release the webhook response");
+                }
+            } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                exchange.sendResponseHeaders(503, -1);
-            } finally {
-                exchange.close();
+                throw new IOException(interrupted);
             }
-        });
-        server.start();
-        return server;
-    }
-
-    private static TdApi createTdApi(HttpServer server) {
-        JSONObject config = new JSONObject();
-        config.put("connectInfo", new JSONObject());
-        config.put("webhook", "http://" + server.getAddress().getHostString() + ":" + server.getAddress().getPort()
-            + "/webhook");
-        App app = App.useConfig("td-notification-test", config);
-        return new TdApi(app);
-    }
-
-    private static ThreadPoolExecutor orderNotificationExecutor(TdApi tdApi) throws Exception {
-        Field field = TdApi.class.getDeclaredField("orderNotificationExecutor");
-        field.setAccessible(true);
-        return (ThreadPoolExecutor) field.get(tdApi);
+            deliveredBody.complete(body.readUtf8());
+            return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(ResponseBody.create("{\"errcode\":0}", null)).build();
+        }).build();
+        Field clientField = WebhookNotifier.class.getDeclaredField("client");
+        clientField.setAccessible(true);
+        clientField.set(notifier, client);
     }
 
     private static final class StubInputOrderField extends CThostFtdcInputOrderField {

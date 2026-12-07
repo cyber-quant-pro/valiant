@@ -19,7 +19,11 @@ public class Bar {
     private Exchange exchange;
 
     /**
-     * bar生成时间
+     * Bar 的时间标签。实盘 MINUTE、MINUTE_5、HOUR 使用窗口起点 start。
+     * 完整的 {@code [start, end)} Bar 最早在 end 可用。
+     * TAIL、DAY 使用所属交易日的 00:00 作为标签，实际完成时间取该合约的聚合截止点。
+     * RenkoDispatcher 生成的 PRICE_CHANGE_05 使用构建时的本地时间。
+     * 历史 CSV 回放沿用文件的 time 列，调用方需核对源数据的标签口径。
      */
     private LocalDateTime time;
 

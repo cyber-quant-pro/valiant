@@ -37,19 +37,6 @@ final class BarSessionCalendar {
         Exchange.GFEX, DEFAULT_DAY_CLOSE);
 
     /**
-     * 返回合约当前交易日的日盘收盘时刻。
-     *
-     * @param tradingDay CTP 交易日，格式 yyyyMMdd
-     * @param exchange 交易所
-     * @param symbol 合约代码
-     * @return 日盘收盘时刻
-     */
-    LocalDateTime dayClose(String tradingDay, Exchange exchange, String symbol, Contract contract) {
-        LocalDate closeDate = LocalDate.parse(tradingDay, TRADING_DAY_FORMATTER);
-        return LocalDateTime.of(closeDate, closeTime(closeDate, exchange, symbol, contract));
-    }
-
-    /**
      * 返回指定交易日聚合类型的确定性截止点。
      *
      * @param type 聚合类型，仅支持 TAIL 和 DAY
@@ -58,9 +45,10 @@ final class BarSessionCalendar {
      * @param symbol 合约代码
      * @return 左闭右开聚合区间的结束时刻
      */
-    LocalDateTime aggregateCutoff(BarType type, String tradingDay, Exchange exchange, String symbol,
+    LocalDateTime barEndExclusive(BarType type, String tradingDay, Exchange exchange, String symbol,
         Contract contract) {
-        LocalDateTime close = dayClose(tradingDay, exchange, symbol, contract);
+        LocalDate date = LocalDate.parse(tradingDay, TRADING_DAY_FORMATTER);
+        LocalDateTime close = LocalDateTime.of(date, daySessionCloseTime(date, exchange, symbol, contract));
         if (type == BarType.TAIL) {
             return close.minusMinutes(1);
         }
@@ -70,7 +58,7 @@ final class BarSessionCalendar {
         throw new IllegalArgumentException("unsupported trading-day aggregate type: " + type);
     }
 
-    private static LocalTime closeTime(LocalDate tradingDay, Exchange exchange, String symbol, Contract contract) {
+    private static LocalTime daySessionCloseTime(LocalDate tradingDay, Exchange exchange, String symbol, Contract contract) {
         LocalTime standardClose = STANDARD_DAY_CLOSES.get(exchange);
         if (standardClose == null) {
             throw new IllegalStateException("unsupported exchange session: " + exchange);

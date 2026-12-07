@@ -17,6 +17,7 @@ import java.util.Optional;
 import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
 import static com.cyberquant.valiant.utils.SymbolUtils.product;
 
+/** 近期日线采集策略。每个合约新增一根日 Bar 后，记录数超过 30 就移除首条，再写回 CSV。 */
 @Slf4j
 public class LatestCollector implements Strategy {
 

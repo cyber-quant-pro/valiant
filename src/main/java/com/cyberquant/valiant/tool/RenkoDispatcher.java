@@ -26,7 +26,10 @@ import java.util.concurrent.*;
 
 import static com.cyberquant.valiant.utils.SymbolUtils.localSymbol;
 
-
+/**
+ * 可选的价格变动 Bar 组件。调用方负责 {@link #init()}、提供行情和 {@link #destroy()}。
+ * {@link #dispatch(Tick)} 向组件自己的线程池提交行情，{@link #onTick(Tick)} 在调用线程处理。
+ */
 @Slf4j
 public class RenkoDispatcher implements LifeCycle {
 

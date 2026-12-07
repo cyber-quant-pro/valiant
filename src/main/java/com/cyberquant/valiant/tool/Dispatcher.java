@@ -26,7 +26,6 @@ import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -57,6 +56,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntSupplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * 分发行情、按事件时间合成 Bar，并通过每 Strategy 独立 FIFO 交付事件。
@@ -82,13 +83,15 @@ public class Dispatcher implements LifeCycle {
 
     private static final long HOUR_MILLIS = TimeUnit.HOURS.toMillis(1);
 
+    private final App app;
+
     private final List<Strategy> strategyList;
 
     private final Map<MinuteSeriesKey, NavigableMap<LocalDateTime, List<Tick>>> tickWindows = new HashMap<>();
 
     private final Map<MinuteSeriesKey, Tick> lastAcceptedTicks = new HashMap<>();
 
-    private final Map<String, Bar> lastMBarMap = new HashMap<>();
+    private final Map<String, Bar> lastMinuteBarBySymbol = new HashMap<>();
 
     private final Map<String, List<Bar>> minuteBarsBySymbol = new HashMap<>();
 
@@ -100,7 +103,7 @@ public class Dispatcher implements LifeCycle {
 
     private final Map<BarType, LocalDateTime> aggregateCursors = new EnumMap<>(BarType.class);
 
-    private final Map<String, Optional<LocalDateTime>> readinessCutoffCache = new HashMap<>();
+    private final Map<String, Optional<LocalDateTime>> savedBarCutoffs = new HashMap<>();
 
     private final Set<String> emittedAggregateKeys = new java.util.HashSet<>();
 
@@ -122,7 +125,7 @@ public class Dispatcher implements LifeCycle {
 
     private final Clock clock;
 
-    private final MinuteBarStore minuteBarStore;
+    private final BarFiles files;
 
     private final BarSessionCalendar sessionCalendar;
 
@@ -172,28 +175,40 @@ public class Dispatcher implements LifeCycle {
 
     private boolean terminationWatcherStarted;
 
-    /**
-     * 使用默认实盘数据目录创建 Dispatcher。
-     *
-     * @param strategyList Strategy 列表
-     */
+    /** 使用所属 App 的策略、数据目录、行情时效配置和交易日。 */
+    public static Dispatcher forApp(App app) {
+        return new Dispatcher(app, app.strategyList());
+    }
+
+    /** 使用当前配置的 App 和调用方指定的策略列表。 */
     public Dispatcher(List<Strategy> strategyList) {
-        this(strategyList, defaultStoreRoot(), Clock.systemDefaultZone(), configuredMaxTickAgeSeconds());
+        this(App.instance(), strategyList);
     }
 
-    Dispatcher(List<Strategy> strategyList, java.nio.file.Path storeRoot, Clock clock) {
-        this(strategyList, storeRoot, clock, DEFAULT_MAX_TICK_AGE_SECONDS);
+    private Dispatcher(App app, List<Strategy> strategyList) {
+        this(app, strategyList, defaultBarDirectory(app), Clock.systemDefaultZone(), configuredMaxTickAgeSeconds(app),
+            new BarSessionCalendar());
     }
 
-    Dispatcher(List<Strategy> strategyList, java.nio.file.Path storeRoot, Clock clock, long maxTickAgeSeconds) {
-        this(strategyList, storeRoot, clock, maxTickAgeSeconds, new BarSessionCalendar());
+    Dispatcher(List<Strategy> strategyList, java.nio.file.Path barDirectory, Clock clock) {
+        this(strategyList, barDirectory, clock, DEFAULT_MAX_TICK_AGE_SECONDS);
     }
 
-    Dispatcher(List<Strategy> strategyList, java.nio.file.Path storeRoot, Clock clock, long maxTickAgeSeconds,
+    Dispatcher(List<Strategy> strategyList, java.nio.file.Path barDirectory, Clock clock, long maxTickAgeSeconds) {
+        this(strategyList, barDirectory, clock, maxTickAgeSeconds, new BarSessionCalendar());
+    }
+
+    Dispatcher(List<Strategy> strategyList, java.nio.file.Path barDirectory, Clock clock, long maxTickAgeSeconds,
         BarSessionCalendar sessionCalendar) {
+        this(App.instance(), strategyList, barDirectory, clock, maxTickAgeSeconds, sessionCalendar);
+    }
+
+    private Dispatcher(App app, List<Strategy> strategyList, java.nio.file.Path barDirectory, Clock clock,
+        long maxTickAgeSeconds, BarSessionCalendar sessionCalendar) {
+        this.app = app;
         this.strategyList = List.copyOf(strategyList);
         this.clock = clock;
-        this.minuteBarStore = new MinuteBarStore(storeRoot.resolve("journal"));
+        this.files = new BarFiles(barDirectory.resolve("journal"));
         this.maxTickAgeSeconds = maxTickAgeSeconds;
         this.sessionCalendar = sessionCalendar;
     }
@@ -382,7 +397,7 @@ public class Dispatcher implements LifeCycle {
             }
         }
         if (earlier == null) {
-            Bar previousBar = lastMBarMap.get(seriesKey.symbol());
+            Bar previousBar = lastMinuteBarBySymbol.get(seriesKey.symbol());
             if (previousBar != null && seriesKey.tradingDay().equals(previousBar.getTradingDay())) {
                 return tick.getVolume() < previousBar.getCumulativeVolume();
             }
@@ -430,11 +445,7 @@ public class Dispatcher implements LifeCycle {
             && Double.compare(left.getTurnover(), right.getTurnover()) == 0;
     }
 
-    /**
-     * 创建分钟 Bar 定时任务。
-     *
-     * @return TimerTask
-     */
+    /** 创建 1 分钟 Bar 任务。运行时关闭已结束的分钟窗口，并检查到期的尾盘和日 Bar。 */
     public TimerTask mBarTask() {
         return timerTask("minute bar", () -> runMinuteBarCycle(minuteOf(LocalDateTime.now(clock))));
     }
@@ -479,13 +490,13 @@ public class Dispatcher implements LifeCycle {
                 return;
             }
 
-            CompletableFuture<List<Bar>> persistedBatch = new CompletableFuture<>();
+            CompletableFuture<Void> persistedBatch = new CompletableFuture<>();
             synchronized (publicationLock) {
                 enqueueDeferredMinuteBatches(persistedBatch, bars);
             }
             long persistenceStartedNanos = System.nanoTime();
             try {
-                minuteBarStore.persistAll(bars);
+                files.writeMinutes(bars);
                 lastPersistenceDurationMillis.set(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()
                     - persistenceStartedNanos));
                 updateStorageHealth(true, "healthy");
@@ -498,7 +509,7 @@ public class Dispatcher implements LifeCycle {
 
             synchronized (publicationLock) {
                 commitMinuteBars(candidates, bars, alignedEnd);
-                persistedBatch.complete(bars.stream().map(Bar::copyOf).toList());
+                persistedBatch.complete(null);
             }
             emitDueTradingDayAggregates(alignedEnd);
         }
@@ -568,11 +579,11 @@ public class Dispatcher implements LifeCycle {
 
     private List<Bar> buildMinuteBars(List<MinuteCandidate> candidates) {
         List<Bar> bars = new ArrayList<>(candidates.size());
-        Map<String, Bar> previousBars = new HashMap<>(lastMBarMap);
+        Map<String, Bar> previousBars = new HashMap<>(lastMinuteBarBySymbol);
         for (MinuteCandidate candidate : candidates) {
             String symbol = candidate.seriesKey().symbol();
             Bar previous = previousBars.get(symbol);
-            Bar bar = buildBar(candidate.ticks(), candidate.minute(), previous, candidate.baseline());
+            Bar bar = buildMinuteBar(candidate.ticks(), candidate.minute(), previous, candidate.baseline());
             bars.add(bar);
             previousBars.put(symbol, bar);
         }
@@ -596,7 +607,7 @@ public class Dispatcher implements LifeCycle {
                         tickWindows.remove(seriesKey);
                     }
                 }
-                lastMBarMap.put(seriesKey.symbol(), Bar.copyOf(bar));
+                lastMinuteBarBySymbol.put(seriesKey.symbol(), Bar.copyOf(bar));
                 minuteBarsBySymbol.computeIfAbsent(seriesKey.symbol(), ignored -> new ArrayList<>())
                     .add(Bar.copyOf(bar));
                 tickBaselines.remove(new MinuteWindowKey(seriesKey, candidate.minute()));
@@ -609,18 +620,18 @@ public class Dispatcher implements LifeCycle {
         healthReason = pipelineHealthy ? "healthy" : healthReason;
     }
 
-    Bar buildBar(List<Tick> sourceTicks, LocalDateTime barTime) {
+    Bar buildMinuteBar(List<Tick> sourceTicks, LocalDateTime barTime) {
         Bar previous = sourceTicks == null || sourceTicks.isEmpty() ? null
-            : lastMBarMap.get(sourceTicks.getFirst().getSymbol());
+            : lastMinuteBarBySymbol.get(sourceTicks.getFirst().getSymbol());
         TickBaseline baseline = sourceTicks != null && !sourceTicks.isEmpty()
             && (sourceTicks.getFirst().getPrevVolume() > 0 || sourceTicks.getFirst().getPrevOpenInterest() > 0)
             ? new TickBaseline(sourceTicks.getFirst().getPrevVolume(), sourceTicks.getFirst().getPrevTurnover(),
                 sourceTicks.getFirst().getPrevOpenInterest())
             : null;
-        return buildBar(sourceTicks, barTime, previous, baseline);
+        return buildMinuteBar(sourceTicks, barTime, previous, baseline);
     }
 
-    private Bar buildBar(List<Tick> sourceTicks, LocalDateTime barTime, Bar previousBar, TickBaseline baseline) {
+    private Bar buildMinuteBar(List<Tick> sourceTicks, LocalDateTime barTime, Bar previousBar, TickBaseline baseline) {
         if (sourceTicks == null || sourceTicks.isEmpty()) {
             throw new IllegalArgumentException("minute tick window is empty");
         }
@@ -711,38 +722,22 @@ public class Dispatcher implements LifeCycle {
         return baseline == null ? first.getTurnover() : baseline.turnover();
     }
 
-    /**
-     * 创建 5 分钟 Bar 定时任务。
-     *
-     * @return TimerTask
-     */
+    /** 创建 5 分钟 Bar 任务，运行时聚合已结束的 5 分钟窗口。 */
     public TimerTask m_5BarTask() {
         return timerTask("five-minute bar", () -> runFixedAggregateCycles(BarType.MINUTE_5, 5));
     }
 
-    /**
-     * 创建小时 Bar 定时任务。
-     *
-     * @return TimerTask
-     */
+    /** 创建小时 Bar 任务，运行时聚合已结束的整点窗口。 */
     public TimerTask hBarTask() {
         return timerTask("hour bar", () -> runFixedAggregateCycles(BarType.HOUR, 60));
     }
 
-    /**
-     * 创建尾盘 Bar 定时任务。
-     *
-     * @return TimerTask
-     */
+    /** 创建尾盘 Bar 任务，运行时检查各合约的尾盘截止时刻。 */
     public TimerTask tBarTask() {
         return timerTask("tail bar", () -> runTradingDayAggregate(BarType.TAIL));
     }
 
-    /**
-     * 创建日 Bar 定时任务。
-     *
-     * @return TimerTask
-     */
+    /** 创建日 Bar 任务，运行时检查各合约的日盘收盘时刻。 */
     public TimerTask dBarTask() {
         return timerTask("day bar", () -> runTradingDayAggregate(BarType.DAY));
     }
@@ -759,7 +754,7 @@ public class Dispatcher implements LifeCycle {
         }
         LocalDateTime cursor = aggregateCursors.get(type);
         if (cursor == null) {
-            cursor = earliestMinuteStart(periodMinutes);
+            cursor = earliestMinuteStart(periodMinutes, null);
         }
         while (cursor != null && !cursor.plusMinutes(periodMinutes).isAfter(currentEnd)) {
             LocalDateTime end = cursor.plusMinutes(periodMinutes);
@@ -771,17 +766,14 @@ public class Dispatcher implements LifeCycle {
         }
     }
 
-    private LocalDateTime earliestMinuteStart(int periodMinutes) {
-        return minuteBarsBySymbol.values().stream().filter(Objects::nonNull).flatMap(List::stream)
-            .filter(Objects::nonNull).map(Bar::getTime)
-            .min(LocalDateTime::compareTo)
-            .map(time -> floorToPeriod(time, periodMinutes)).orElse(null);
+    private Stream<Bar> minuteBars(String tradingDay) {
+        return minuteBarsBySymbol.values().stream().filter(Objects::nonNull)
+            .flatMap(List::stream).filter(Objects::nonNull)
+            .filter(bar -> tradingDay == null || tradingDay.equals(bar.getTradingDay()));
     }
 
     private LocalDateTime earliestMinuteStart(int periodMinutes, String tradingDay) {
-        return minuteBarsBySymbol.values().stream().filter(Objects::nonNull).flatMap(List::stream)
-            .filter(Objects::nonNull).filter(bar -> tradingDay.equals(bar.getTradingDay())).map(Bar::getTime)
-            .min(LocalDateTime::compareTo)
+        return minuteBars(tradingDay).map(Bar::getTime).min(LocalDateTime::compareTo)
             .map(time -> floorToPeriod(time, periodMinutes)).orElse(null);
     }
 
@@ -850,7 +842,7 @@ public class Dispatcher implements LifeCycle {
             collectDueTradingDayAggregate(type, now, symbol, requiredTradingDay, tradingDayBars, batches);
             return;
         }
-        Bar latest = lastMBarMap.get(symbol);
+        Bar latest = lastMinuteBarBySymbol.get(symbol);
         if (latest != null) {
             collectDueTradingDayAggregate(type, now, symbol, latest.getTradingDay(), allBars, batches);
         }
@@ -867,18 +859,18 @@ public class Dispatcher implements LifeCycle {
         if (emittedAggregateKeys.contains(emittedKey)) {
             return;
         }
-        String readinessKey = readinessCheckpointKey(type, tradingDay, symbol);
-        Optional<LocalDateTime> persistedCutoff = readinessCutoffCache.computeIfAbsent(readinessKey,
-            minuteBarStore::loadCheckpoint);
+        String cutoffKey = barCutoffKey(type, tradingDay, symbol);
+        Optional<LocalDateTime> persistedCutoff = savedBarCutoffs.computeIfAbsent(cutoffKey,
+            files::loadCheckpoint);
         Bar first = tradingDayBars.getFirst();
-        LocalDateTime cutoff = persistedCutoff.orElseGet(() -> sessionCalendar.aggregateCutoff(type, tradingDay,
+        LocalDateTime cutoff = persistedCutoff.orElseGet(() -> sessionCalendar.barEndExclusive(type, tradingDay,
             first.getExchange(), symbol, ContractUtils.get(symbol)));
-        if (now.isBefore(cutoff) || isDelivered(type, tradingDay, symbol)) {
+        if (now.isBefore(cutoff) || hasDeliveryCheckpoint(type, tradingDay, symbol)) {
             return;
         }
         if (persistedCutoff.isEmpty()) {
-            minuteBarStore.saveCheckpoint(readinessKey, cutoff);
-            readinessCutoffCache.put(readinessKey, Optional.of(cutoff));
+            files.saveCheckpoint(cutoffKey, cutoff);
+            savedBarCutoffs.put(cutoffKey, Optional.of(cutoff));
         }
         List<Bar> sourceBars = tradingDayBars.stream()
             .filter(bar -> tradingDay.equals(bar.getTradingDay()) && bar.getTime().isBefore(cutoff)).toList();
@@ -889,11 +881,11 @@ public class Dispatcher implements LifeCycle {
         }
     }
 
-    private boolean isDelivered(BarType type, String tradingDay, String symbol) {
-        Optional<LocalDateTime> symbolCheckpoint = minuteBarStore.loadCheckpoint(
-            checkpointKey(type, tradingDay, symbol));
+    private boolean hasDeliveryCheckpoint(BarType type, String tradingDay, String symbol) {
+        Optional<LocalDateTime> symbolCheckpoint = files.loadCheckpoint(
+            deliveryCheckpointKey(type, tradingDay, symbol));
         return symbolCheckpoint.isPresent()
-            || minuteBarStore.loadCheckpoint(checkpointKey(type, tradingDay)).isPresent();
+            || files.loadCheckpoint(deliveryCheckpointKey(type, tradingDay)).isPresent();
     }
 
     private Bar buildAggregateBar(List<Bar> sourceBars, BarType type, LocalDateTime barTime) {
@@ -997,13 +989,12 @@ public class Dispatcher implements LifeCycle {
         for (int i = 0; i < strategyList.size(); i++) {
             Strategy strategy = strategyList.get(i);
             SerialExecutor mailbox = mailboxes.get(i);
-            List<Bar> strategyBatch = Collections.unmodifiableList(batch.stream().map(Bar::copyOf).toList());
-            mailbox.executeReserved(() -> acknowledgement.complete(invokeStrategyBatch(strategy, strategyBatch)));
+            mailbox.executeReserved(() -> acknowledgement.complete(invokeStrategyBatch(strategy, batch)));
         }
         return acknowledgement.completion();
     }
 
-    private void enqueueDeferredMinuteBatches(CompletableFuture<List<Bar>> persistedBatch, List<Bar> bars) {
+    private void enqueueDeferredMinuteBatches(CompletableFuture<Void> persistedBatch, List<Bar> bars) {
         List<List<Bar>> minuteBatches = groupMinuteBatches(bars);
         int batchCount = minuteBatches.size();
         List<SerialExecutor> mailboxes = reserveStrategyMailboxes(batchCount);
@@ -1019,24 +1010,21 @@ public class Dispatcher implements LifeCycle {
             SerialExecutor mailbox = mailboxes.get(i);
             mailbox.executeReserved(() -> {
                 try {
-                    List<Bar> committed = persistedBatch.join();
-                    List<List<Bar>> committedBatches = groupMinuteBatches(committed);
-                    for (int batchIndex = 0; batchIndex < committedBatches.size(); batchIndex++) {
-                        List<Bar> strategyBatch = immutableBarCopies(committedBatches.get(batchIndex));
-                        boolean successful = invokeStrategyBatch(strategy, strategyBatch);
-                        acknowledgements.get(batchIndex).complete(successful);
-                        if (!successful) {
-                            for (int remainingIndex = batchIndex + 1;
-                                remainingIndex < acknowledgements.size(); remainingIndex++) {
-                                acknowledgements.get(remainingIndex).complete(false);
-                            }
-                            break;
-                        }
-                    }
+                    persistedBatch.join();
                 } catch (java.util.concurrent.CompletionException e) {
                     acknowledgements.forEach(acknowledgement -> acknowledgement.complete(false));
                     log.error("skip minute bar callback because persistence failed, strategy={}, barCount={}",
                         strategy.getClass().getName(), bars.size(), e.getCause());
+                    return;
+                }
+
+                boolean successful = true;
+                for (int index = 0; index < batchCount; index++) {
+                    // 单个策略遇到失败后，后续批次一并标记失败，交付进度停在失败处。
+                    if (successful) {
+                        successful = invokeStrategyBatch(strategy, minuteBatches.get(index));
+                    }
+                    acknowledgements.get(index).complete(successful);
                 }
             }, batchCount);
         }
@@ -1050,10 +1038,6 @@ public class Dispatcher implements LifeCycle {
                 grouped.computeIfAbsent(key, ignored -> new ArrayList<>()).add(Bar.copyOf(bar));
             });
         return grouped.values().stream().map(List::copyOf).toList();
-    }
-
-    private static List<Bar> immutableBarCopies(List<Bar> bars) {
-        return Collections.unmodifiableList(bars.stream().map(Bar::copyOf).toList());
     }
 
     private boolean invokeStrategyBatch(Strategy strategy, List<Bar> batch) {
@@ -1070,7 +1054,7 @@ public class Dispatcher implements LifeCycle {
             }
         }
         try {
-            strategy.onBatch(immutableBarCopies(batch));
+            strategy.onBatch(batch.stream().map(Bar::copyOf).toList());
         } catch (Throwable throwable) {
             strategyErrorCount.incrementAndGet();
             failStrategyCallback("strategy onBatch callback failed");
@@ -1093,7 +1077,7 @@ public class Dispatcher implements LifeCycle {
         for (Map.Entry<DeliveryStreamKey, LocalDateTime> entry : checkpoints.entrySet()) {
             DeliveryStreamKey stream = entry.getKey();
             try {
-                minuteBarStore.saveCheckpoint(checkpointKey(stream.type(), stream.tradingDay(), stream.symbol()),
+                files.saveCheckpoint(deliveryCheckpointKey(stream.type(), stream.tradingDay(), stream.symbol()),
                     entry.getValue());
             } catch (RuntimeException e) {
                 successful = false;
@@ -1173,7 +1157,7 @@ public class Dispatcher implements LifeCycle {
      */
     public boolean isSymbolBarReady(String symbol) {
         synchronized (aggregationLock) {
-            Bar bar = lastMBarMap.get(symbol);
+            Bar bar = lastMinuteBarBySymbol.get(symbol);
             String tradingDay = currentTradingDay();
             return bar != null && tradingDay != null && tradingDay.equals(bar.getTradingDay());
         }
@@ -1243,7 +1227,7 @@ public class Dispatcher implements LifeCycle {
     }
 
     private void recoverPersistedTradingDays() {
-        Set<String> tradingDays = new java.util.TreeSet<>(minuteBarStore.listTradingDays());
+        Set<String> tradingDays = new java.util.TreeSet<>(files.listTradingDays());
         String current = currentTradingDay();
         if (current != null) {
             tradingDays.add(current);
@@ -1259,41 +1243,27 @@ public class Dispatcher implements LifeCycle {
 
     private void initializeAggregateCursors(String tradingDay) {
         LocalDateTime now = LocalDateTime.now(clock);
-        java.util.Optional<LocalDateTime> fiveMinuteCheckpoint = minuteBarStore.loadCheckpoint(
-            checkpointKey(BarType.MINUTE_5, tradingDay));
-        java.util.Optional<LocalDateTime> hourCheckpoint = minuteBarStore.loadCheckpoint(
-            checkpointKey(BarType.HOUR, tradingDay));
-        LocalDateTime fiveMinuteCursor = fiveMinuteCheckpoint
-            .map(checkpoint -> checkpoint.plusMinutes(5)).orElseGet(() -> {
-                LocalDateTime earliest = earliestMinuteStart(5, tradingDay);
-                return earliest == null ? floorToPeriod(now, 5) : earliest;
-            });
-        LocalDateTime hourCursor = hourCheckpoint
-            .map(checkpoint -> checkpoint.plusHours(1)).orElseGet(() -> {
-                LocalDateTime earliest = earliestMinuteStart(60, tradingDay);
-                return earliest == null ? floorToPeriod(now, 60) : earliest;
-            });
-        aggregateCursors.put(BarType.MINUTE_5, fiveMinuteCursor);
-        aggregateCursors.put(BarType.HOUR, hourCursor);
+        initializeAggregateCursor(BarType.MINUTE_5, 5, tradingDay, now);
+        initializeAggregateCursor(BarType.HOUR, 60, tradingDay, now);
     }
 
-    private void replayUnacknowledgedMinuteBars(String tradingDay) {
-        LocalDateTime checkpoint = minuteBarStore.loadCheckpoint(checkpointKey(BarType.MINUTE, tradingDay))
-            .orElse(null);
-        List<Bar> replay = minuteBarsBySymbol.values().stream().filter(Objects::nonNull).flatMap(List::stream)
-            .filter(Objects::nonNull)
-            .filter(bar -> tradingDay.equals(bar.getTradingDay()))
+    private void initializeAggregateCursor(BarType type, int minutes, String tradingDay, LocalDateTime now) {
+        Optional<LocalDateTime> confirmed = files.loadCheckpoint(deliveryCheckpointKey(type, tradingDay));
+        if (confirmed.isPresent()) {
+            aggregateCursors.put(type, confirmed.get().plusMinutes(minutes));
+            return;
+        }
+        LocalDateTime earliest = earliestMinuteStart(minutes, tradingDay);
+        aggregateCursors.put(type, earliest == null ? floorToPeriod(now, minutes) : earliest);
+    }
+
+    private void redeliverUnacknowledgedMinutes(String tradingDay) {
+        LocalDateTime checkpoint = files.loadCheckpoint(deliveryCheckpointKey(BarType.MINUTE, tradingDay)).orElse(null);
+        List<Bar> pending = minuteBars(tradingDay)
             .filter(bar -> checkpoint == null || bar.getTime().isAfter(checkpoint))
-            .sorted(Comparator.comparing(Bar::getTime).thenComparing(Bar::getSymbol)).toList();
-        int start = 0;
-        while (start < replay.size()) {
-            LocalDateTime minute = replay.get(start).getTime();
-            int end = start + 1;
-            while (end < replay.size() && minute.equals(replay.get(end).getTime())) {
-                end++;
-            }
-            dispatchBatchTracked(replay.subList(start, end)).join();
-            start = end;
+            .toList();
+        for (List<Bar> batch : groupMinuteBatches(pending)) {
+            dispatchBatchTracked(batch).join();
         }
     }
 
@@ -1308,7 +1278,7 @@ public class Dispatcher implements LifeCycle {
     }
 
     /**
-     * 在行情连接锁之外完成交易日 WAL 恢复，避免 Strategy 重放回调反向调用交易 API 时死锁。
+     * 同步加载该交易日的分钟 Bar 并补发未确认的窗口。首次恢复时会等待策略回调完成。
      *
      * @param tradingDay 待接收 Tick 的交易日
      */
@@ -1339,13 +1309,13 @@ public class Dispatcher implements LifeCycle {
             }
             try {
                 initializeAggregateCursors(tradingDay);
-                replayUnacknowledgedMinuteBars(tradingDay);
+                redeliverUnacknowledgedMinutes(tradingDay);
                 LocalDateTime latestMinute = latestMinuteTime(tradingDay);
                 if (latestMinute != null) {
                     runFixedAggregateCyclesLocked(BarType.MINUTE_5, 5, floorToPeriod(latestMinute.plusMinutes(1), 5));
                     runFixedAggregateCyclesLocked(BarType.HOUR, 60, floorToPeriod(latestMinute.plusMinutes(1), 60));
-                    replayClosedTradingDayAggregates(tradingDay);
-                    minuteBarStore.saveCheckpoint(recoveryCheckpointKey(tradingDay), latestMinute);
+                    emitRecoveredTradingDayAggregates(tradingDay);
+                    files.saveCheckpoint(recoveryCheckpointKey(tradingDay), latestMinute);
                 }
                 recoveredDeliveryTradingDays.add(tradingDay);
             } catch (RuntimeException e) {
@@ -1361,13 +1331,10 @@ public class Dispatcher implements LifeCycle {
     }
 
     private LocalDateTime latestMinuteTime(String tradingDay) {
-        return minuteBarsBySymbol.values().stream().filter(Objects::nonNull).flatMap(List::stream)
-            .filter(Objects::nonNull)
-            .filter(bar -> tradingDay.equals(bar.getTradingDay())).map(Bar::getTime)
-            .max(LocalDateTime::compareTo).orElse(null);
+        return minuteBars(tradingDay).map(Bar::getTime).max(LocalDateTime::compareTo).orElse(null);
     }
 
-    private void replayClosedTradingDayAggregates(String tradingDay) {
+    private void emitRecoveredTradingDayAggregates(String tradingDay) {
         LocalDateTime now = LocalDateTime.now(clock);
         emitDueTradingDayAggregates(BarType.TAIL, now, tradingDay);
         emitDueTradingDayAggregates(BarType.DAY, now, tradingDay);
@@ -1376,31 +1343,31 @@ public class Dispatcher implements LifeCycle {
     private void evictTradingDay(String tradingDay) {
         minuteBarsBySymbol.values().forEach(bars -> bars.removeIf(bar -> bar == null || tradingDay.equals(bar.getTradingDay())));
         minuteBarsBySymbol.entrySet().removeIf(entry -> entry.getValue().isEmpty());
-        lastMBarMap.entrySet().removeIf(entry -> entry.getValue() == null || tradingDay.equals(entry.getValue().getTradingDay()));
+        lastMinuteBarBySymbol.entrySet().removeIf(entry -> entry.getValue() == null || tradingDay.equals(entry.getValue().getTradingDay()));
     }
 
     private void restoreTradingDay(String tradingDay) {
-        Map<String, List<Bar>> restored = minuteBarStore.loadTradingDay(tradingDay);
-        for (Map.Entry<String, List<Bar>> entry : restored.entrySet()) {
-            List<Bar> bars = entry.getValue().stream().filter(Objects::nonNull).map(Bar::copyOf).toList();
-            List<Bar> existing = minuteBarsBySymbol.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>());
-            for (Bar bar : bars) {
-                if (existing.stream().filter(Objects::nonNull).noneMatch(item -> item.getTime().equals(bar.getTime())
-                    && item.getTradingDay().equals(bar.getTradingDay()))) {
-                    existing.add(Bar.copyOf(bar));
+        for (var entry : files.readMinutes(tradingDay).entrySet()) {
+            String symbol = entry.getKey();
+            List<Bar> restored = entry.getValue(); // 每组合约至少有一根，按分钟升序，且与文件索引隔离。
+            List<Bar> existing = minuteBarsBySymbol.computeIfAbsent(symbol, ignored -> new ArrayList<>());
+            Set<LocalDateTime> knownMinutes = existing.stream().filter(Objects::nonNull)
+                .filter(bar -> tradingDay.equals(bar.getTradingDay())).map(Bar::getTime).collect(Collectors.toSet());
+            for (Bar bar : restored) {
+                if (!knownMinutes.contains(bar.getTime())) {
+                    existing.add(bar);
                 }
             }
             existing.sort(Comparator.comparing(Bar::getTime));
-            if (!bars.isEmpty()) {
-                Bar last = bars.getLast();
-                Bar current = lastMBarMap.get(entry.getKey());
-                if (current == null || current.getTime().isBefore(last.getTime())) {
-                    lastMBarMap.put(entry.getKey(), Bar.copyOf(last));
-                }
-                LocalDateTime boundary = last.getTime().plusMinutes(1);
-                closedBeforeByTradingDay.merge(tradingDay, boundary, Dispatcher::max);
-                closingBeforeByTradingDay.merge(tradingDay, boundary, Dispatcher::max);
+
+            Bar last = restored.getLast();
+            Bar current = lastMinuteBarBySymbol.get(symbol);
+            if (current == null || current.getTime().isBefore(last.getTime())) {
+                lastMinuteBarBySymbol.put(symbol, Bar.copyOf(last));
             }
+            LocalDateTime boundary = last.getTime().plusMinutes(1);
+            closedBeforeByTradingDay.merge(tradingDay, boundary, Dispatcher::max);
+            closingBeforeByTradingDay.merge(tradingDay, boundary, Dispatcher::max);
         }
     }
 
@@ -1610,7 +1577,7 @@ public class Dispatcher implements LifeCycle {
             return;
         }
         Set<String> pendingTradingDays = tickWindows.keySet().stream().map(MinuteSeriesKey::tradingDay)
-            .collect(java.util.stream.Collectors.toSet());
+            .collect(Collectors.toSet());
         lastAcceptedTicks.keySet().removeIf(key -> !current.equals(key.tradingDay())
             && !pendingTradingDays.contains(key.tradingDay()));
         symbolLocks.keySet().removeIf(key -> !current.equals(key.tradingDay())
@@ -1623,7 +1590,6 @@ public class Dispatcher implements LifeCycle {
             return latestTickTradingDay;
         }
         try {
-            App app = App.instance();
             LocalDateTime tradingDay = app == null ? null : app.tradingDay();
             return tradingDay == null ? null : TimeUtils.formatDate(tradingDay);
         } catch (RuntimeException e) {
@@ -1632,16 +1598,14 @@ public class Dispatcher implements LifeCycle {
         }
     }
 
-    private static java.nio.file.Path defaultStoreRoot() {
-        App app = App.instance();
+    private static java.nio.file.Path defaultBarDirectory(App app) {
         if (app == null) {
             throw new IllegalStateException("App must be configured before Dispatcher construction");
         }
         return java.nio.file.Path.of(System.getProperty("user.home"), ".valiant", app.name(), "data", "mBar");
     }
 
-    private static long configuredMaxTickAgeSeconds() {
-        App app = App.instance();
+    private static long configuredMaxTickAgeSeconds(App app) {
         if (app == null || app.config() == null) {
             return DEFAULT_MAX_TICK_AGE_SECONDS;
         }
@@ -1677,21 +1641,17 @@ public class Dispatcher implements LifeCycle {
         return type + "|" + symbol + "|" + start;
     }
 
-    private static String checkpointKey(BarType type, String tradingDay) {
+    private static String deliveryCheckpointKey(BarType type, String tradingDay) {
         return "delivery-" + type + "-" + tradingDay;
     }
 
-    private static String checkpointKey(BarType type, String tradingDay, String symbol) {
-        return symbol == null ? checkpointKey(type, tradingDay)
-            : checkpointKey(type, tradingDay) + "-" + symbol;
+    private static String deliveryCheckpointKey(BarType type, String tradingDay, String symbol) {
+        return symbol == null ? deliveryCheckpointKey(type, tradingDay)
+            : deliveryCheckpointKey(type, tradingDay) + "-" + symbol;
     }
 
-    private static String readinessCheckpointKey(BarType type, String tradingDay) {
-        return "ready-" + type + "-" + tradingDay;
-    }
-
-    private static String readinessCheckpointKey(BarType type, String tradingDay, String symbol) {
-        return readinessCheckpointKey(type, tradingDay) + "-" + symbol;
+    private static String barCutoffKey(BarType type, String tradingDay, String symbol) {
+        return "ready-" + type + "-" + tradingDay + "-" + symbol;
     }
 
     private static String recoveryCheckpointKey(String tradingDay) {

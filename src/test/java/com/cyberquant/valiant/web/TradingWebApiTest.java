@@ -23,15 +23,9 @@ public class TradingWebApiTest {
     private URI actionUri;
 
     @Before
-    public void startServer() throws Exception {
-        JSONObject config = new JSONObject();
-        config.put("pattern", "web-test");
-        config.put("webAuthToken", TOKEN);
-        App app = App.useConfig("web-test", config);
-        java.lang.reflect.Field actionField = App.class.getDeclaredField("action");
-        actionField.setAccessible(true);
-        actionField.set(app, TestAction.instance());
-        server = new WebApiServer(new TradingWebApi(app, TOKEN),
+    public void startServer() {
+        App app = App.useConfig("web-test", new JSONObject());
+        server = new WebApiServer(new TradingWebApi(app.name(), TOKEN, TestAction::instance),
             WebApiServerConfig.fixed(0, 1, 10, "trading-web-test"));
         server.init();
         actionUri = URI.create("http://127.0.0.1:" + server.port() + "/action");

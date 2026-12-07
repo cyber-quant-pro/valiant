@@ -19,6 +19,7 @@ import java.util.*;
 import java.util.stream.Stream;
 
 
+/** 读写行情 Bar 的 CSV 文件，兼容新旧表头，支持按合约汇总目录中的历史数据。 */
 @Slf4j
 public class FileUtils {
 

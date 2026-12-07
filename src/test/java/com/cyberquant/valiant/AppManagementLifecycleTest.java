@@ -2,12 +2,15 @@ package com.cyberquant.valiant;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.cyberquant.valiant.management.ConfigStore.ConfigStoreException;
+import com.cyberquant.valiant.management.ConfigValidationResult;
 import com.cyberquant.valiant.web.WebApiServerConfig;
 import org.junit.After;
 import org.junit.Before;
@@ -64,13 +67,46 @@ public class AppManagementLifecycleTest {
     }
 
     @Test
+    public void inMemoryEntryUsesTheSuppliedConfigAndPublishesOnlyAfterSuccessfulLoad() {
+        JSONObject config = JSON.parseObject(lifecycleConfig());
+        app = App.useConfig("memory-app", config);
+
+        assertSame(config, app.config());
+        assertNull(app.configStore());
+        assertEquals("in-memory", app.runtimeHealth().configVersion());
+        assertEquals("in-memory", app.runtimeHealth().storedConfigVersion());
+        assertThrows(IllegalArgumentException.class, () -> App.useConfig("invalid", (JSONObject) null));
+        assertSame(app, App.instance());
+    }
+
+    @Test
+    public void tradingServerUsesDefaultPortRangeUntilAddressOrPortIsConfigured() {
+        JSONObject values = new JSONObject();
+        AppConfig config = new AppConfig("trading-server", values);
+        assertEquals(WebApiServerConfig.trading(), config.tradingServerConfig());
+
+        values.put("webServerBindAddress", "127.0.0.1");
+        assertEquals(WebApiServerConfig.trading(8889, "127.0.0.1"), config.tradingServerConfig());
+
+        values.remove("webServerBindAddress");
+        values.put("webServerPort", 9123);
+        assertEquals(WebApiServerConfig.trading(9123, "127.0.0.1"), config.tradingServerConfig());
+    }
+
+    @Test
     public void configuredApplicationAndInstanceIdentityIsUsedForHealthAndConfigIsolation() throws Exception {
         System.setProperty("valiant.application.id", "sar");
         System.setProperty("valiant.instance.id", "sar-live");
-        app = App.useConfig("legacy-bootstrap-name", template(lifecycleConfig()));
+        app = App.useConfig("legacy-bootstrap-name", template(lifecycleConfig()), null, candidate -> {
+            System.setProperty("valiant.instance.id", "next-instance");
+            return ConfigValidationResult.success();
+        });
 
+        assertEquals("legacy-bootstrap-name", app.name());
         assertEquals("sar", app.runtimeHealth().applicationId());
         assertEquals("sar-live", app.runtimeHealth().instanceId());
+        assertEquals(app.configStore().currentVersion(), app.runtimeHealth().configVersion());
+        assertEquals(app.runtimeHealth().configVersion(), app.runtimeHealth().storedConfigVersion());
         assertTrue(Files.exists(Path.of(System.getProperty("user.home"), ".valiant", "instance", "sar-live",
             "config", "appConfig.json")));
     }
@@ -81,7 +117,7 @@ public class AppManagementLifecycleTest {
     }
 
     @Test
-    public void managementServerSurvivesTradingSessionDestroyAndStopsWithProcess() throws Exception {
+    public void managementHttpRemainsAvailableAfterAppDestroyAndClosesOnAppStop() throws Exception {
         app = App.useConfig("lifecycle-app", template(lifecycleConfig()));
         useRandomManagementPort();
         app.start();
@@ -108,6 +144,8 @@ public class AppManagementLifecycleTest {
         Files.createDirectories(external.getParent());
         Files.writeString(external, "{broken");
         app = App.useConfig("broken-app", template(lifecycleConfig()));
+        assertEquals("unknown", app.runtimeHealth().configVersion());
+        assertEquals(app.configStore().currentVersion(), app.runtimeHealth().storedConfigVersion());
         useRandomManagementPort();
 
         app.start();
