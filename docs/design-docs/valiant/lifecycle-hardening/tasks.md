@@ -1,7 +1,7 @@
 # 实施任务清单
 
 > 由 `spec.md` 生成  
-> 任务总数: 7
+> 任务总数: 8
 > 核心原则: 分别修复生命周期、请求关联和行情时序，再用集成测试统一验证线程与数据契约
 
 ## 依赖关系总览
@@ -18,6 +18,7 @@ Task 5（实盘行情与 Bar 管线加固） ← 依赖 Task 1、2、3、4
 Task 6（修复实盘 Bar 交付与聚合关键风险） ← 依赖 Task 5
                  ↓
 Task 7（移除 CTP 回调中的同步 webhook） ← 依赖 Task 2
+Task 8（隔离单合约行情异常） ← 依赖 Task 5、6
 
 ## 变更影响概览
 
@@ -33,7 +34,7 @@ Task 7（移除 CTP 回调中的同步 webhook） ← 依赖 Task 2
 | `src/main/java/com/cyberquant/valiant/utils/RequestUtils.java` | 修改 | Task 2 | 线程安全请求注册、响应聚合与全路径清理 |
 | `src/main/java/com/cyberquant/valiant/adapter/TdApi.java` | 修改 | Task 2 | 关联报单回调并完成 Future |
 | `src/main/java/com/cyberquant/valiant/adapter/MdApi.java` | 修改 | Task 2 | 通用错误回调完成对应 Future |
-| `src/main/java/com/cyberquant/valiant/tool/Dispatcher.java` | 修改 | Task 3 | 同合约 tick 串行、写盘屏障、bar 时间和 Strategy 回调顺序 |
+| `src/main/java/com/cyberquant/valiant/tool/Dispatcher.java` | 修改 | Task 3、5、6、8 | 同合约 tick 串行、写盘屏障、bar 时间、Strategy 回调顺序和合约级故障隔离 |
 | `src/main/java/com/cyberquant/valiant/utils/FileUtils.java` | 修改 | Task 3 | 提供可传播写入失败的严格追加接口 |
 | `src/test/java/com/cyberquant/valiant/tool/AutoSchedulerTest.java` | 新建 | Task 4 | 验证调度幂等、任务异常隔离和关闭行为 |
 | `src/test/java/com/cyberquant/valiant/web/WebServerTest.java` | 新建 | Task 4 | 验证 executor 随 Server 销毁 |
@@ -43,22 +44,19 @@ Task 7（移除 CTP 回调中的同步 webhook） ← 依赖 Task 2
 | `src/main/java/com/cyberquant/valiant/type/Tick.java` | 修改 | Task 5 | 严格解析、事件时间与快照隔离 |
 | `src/main/java/com/cyberquant/valiant/type/Bar.java` | 修改 | Task 5 | Bar 快照与确定性标识支持 |
 | `src/main/java/com/cyberquant/valiant/tool/MinuteBarStore.java` | 新建 | Task 5 | 原子幂等分钟 Bar 日志和严格恢复 |
-| `src/main/java/com/cyberquant/valiant/tool/Dispatcher.java` | 修改 | Task 5 | 事件时间窗口、统一 Strategy FIFO、增量高级别 Bar 和健康状态 |
 | `src/main/java/com/cyberquant/valiant/adapter/MdApi.java` | 修改 | Task 5 | 行情重连、登录订阅恢复和新鲜度状态机 |
 | `src/main/java/com/cyberquant/valiant/Action.java` | 修改 | Task 5 | 行情降级时拒绝开仓，保留平仓撤单 |
 | `src/main/java/com/cyberquant/valiant/utils/FileUtils.java` | 修改 | Task 5 | 严格 CSV 校验与资源关闭 |
-| `src/test/java/com/cyberquant/valiant/tool/DispatcherLivePipelineTest.java` | 新建 | Task 5 | 事件时间、顺序、隔离、跨日存储与恢复测试 |
+| `src/test/java/com/cyberquant/valiant/tool/DispatcherLivePipelineTest.java` | 新建/修改 | Task 5、6、8 | 事件时间、顺序、合约级隔离、跨日存储与恢复测试 |
 | `src/test/java/com/cyberquant/valiant/tool/MinuteBarStoreTest.java` | 新建 | Task 5 | WAL、CRC、幂等、checkpoint 与交易日发现测试 |
 | `src/test/java/com/cyberquant/valiant/type/TickTest.java` | 新建 | Task 5 | 严格解析和日期边界测试 |
 | `src/main/java/com/cyberquant/valiant/utils/RequestUtils.java` | 修改 | Task 5 | 断线时异常完成 MD 固定请求 ID |
 | `src/test/java/com/cyberquant/valiant/tool/DispatcherTest.java` | 修改 | Task 5 | 适配事件时间窗口内部状态并保留原回归测试 |
 | `pom.xml` | 修改 | Task 5 | 固定 Java 22 release、编译器和 JDK 25 可用的 Lombok processor |
 | `src/main/java/com/cyberquant/valiant/tool/BarSessionCalendar.java` | 新建 | Task 6 | 合约级收盘时间和聚合截止点 |
-| `src/main/java/com/cyberquant/valiant/tool/Dispatcher.java` | 修改 | Task 6 | 连续 checkpoint、确定性批次、TAIL/DAY 恢复和并发状态 |
 | `src/main/java/com/cyberquant/valiant/type/Contract.java` | 修改 | Task 6 | 提供国债最后交易日收盘判断所需到期日 |
 | `src/main/java/com/cyberquant/valiant/App.java` | 修改 | Task 6 | 统一回测排序、交易日与快照隔离契约 |
 | `src/main/java/com/cyberquant/valiant/tool/MinuteBarStore.java` | 修改 | Task 6 | 返回批次真实最大分钟元数据 |
-| `src/test/java/com/cyberquant/valiant/tool/DispatcherLivePipelineTest.java` | 修改 | Task 6 | 故障水位、TAIL/DAY 和批次一致性测试 |
 | `src/test/java/com/cyberquant/valiant/tool/BarSessionCalendarTest.java` | 新建 | Task 6 | 多品种收盘时间测试 |
 | `src/test/java/com/cyberquant/valiant/AppReplayTest.java` | 新建 | Task 6 | 回测排序、交易日与快照隔离测试 |
 | `src/main/java/com/cyberquant/valiant/adapter/TdApi.java` | 修改 | Task 7 | 报单失败通知投递到自有有界串行执行器 |
@@ -79,6 +77,8 @@ Task 7（移除 CTP 回调中的同步 webhook） ← 依赖 Task 2
 | `Dispatcher.dispatch()` | 保持签名，增加同合约 FIFO | `MdApi` | Task 3 |
 | `Strategy.onBar/onBatch/onTick()` | 不改签名，收紧串行调用契约 | Strategy 实现 | Task 3 |
 | `Dispatcher.healthSnapshot()` | 新增只读状态 | `MdApi`、运维检查 | Task 5 |
+| `Dispatcher.healthSnapshot()` | 扩展合约级隔离状态 | `MdApi`、`RuntimeHealthService`、运维检查 | Task 8 |
+| `Dispatcher.isSymbolBarReady(String)` | 行为加固，保持签名 | `MdApi.isTradingReady(String)` | Task 8 |
 | `MdApi.isTradingReady(String)` | 新增只读状态 | `Action`、运维检查 | Task 5 |
 | `Action.buyOpen/sellOpen()` | 保持签名，增加 fail-closed 前置校验 | Strategy | Task 5 |
 
@@ -97,6 +97,7 @@ Task 7（移除 CTP 回调中的同步 webhook） ← 依赖 Task 2
 | 5 | 高级别 bar 当前依赖分钟文件作为跨重启数据源 | Task 3 | 保留文件架构，只增加分钟写入完成屏障，不引入新存储模型 |
 | 6 | 实盘模式必须在正确性与旧 CSV 投影兼容之间取舍 | Task 5 | 新增原子分钟日志作为权威数据源；旧 CSV 仅用于兼容读取，不再驱动实时高级别 Bar |
 | 7 | 无法仅凭框架判断无成交与行情断档 | Task 5 | 以每合约最新有效 Tick 和连接状态控制开仓；Bar 保持无 Tick 不生成的现有语义 |
+| 8 | 线上 JAR 含本地 `main` 尚未提交的累计成交额校验 | Task 8 | 在公共的候选级异常边界实现隔离，使累计成交量、累计成交额及后续同类校验均复用；上线前必须用对应线上源码或 JAR 反编译结果复核补丁适配 |
 
 ## 任务列表
 
@@ -262,6 +263,35 @@ Task 7（移除 CTP 回调中的同步 webhook） ← 依赖 Task 2
   - [x] 7.2: 为 webhook 设置总超时并保持异常隔离
   - [x] 7.3: 增加慢 webhook 非阻塞回归测试
 
+### 任务 8: [ ] 隔离单合约行情异常并保持其他合约连续运行
+- 文件: `src/main/java/com/cyberquant/valiant/tool/Dispatcher.java`（修改）、`src/test/java/com/cyberquant/valiant/tool/DispatcherLivePipelineTest.java`（修改）
+- 依赖: Task 5、Task 6
+- spec 映射: 2、3.1、3.2
+- 说明: 将行情数据不变量失败从整批异常边界下沉到 `(tradingDay, symbol, minuteStart)` 候选边界。异常 Tick 或分钟只关闭对应合约的开仓就绪并记录原因；同批其他合约继续持久化、提交和回调，受影响合约在下一根完整分钟 Bar 成功提交后恢复。存储、队列和回调等系统级失败仍保持全局 fail-closed。
+- context:
+  - `Dispatcher.java:acceptTick()/recordTick()` — 上游 Tick 校验、迟到和累计量回退处理
+  - `Dispatcher.java:runMinuteBarCycle()/buildMinuteBars()` — 直接修改目标，当前整批失败会调用 `markPipelineUnhealthy()`
+  - `Dispatcher.java:commitMinuteBars()/isSymbolBarReady()` — 成功提交、合约恢复和开仓就绪下游
+  - `Dispatcher.java:healthSnapshot()` — 全局健康与合约级异常可观测性
+  - `MdApi.java:isTradingReady(String)` — 合约开仓保护调用方，保持接口不变
+  - `MinuteBarStore.java:persistAll()` — 仍需全局 fail-closed 的系统级持久化边界
+- 验收标准:
+  - [ ] Java 22 下执行 `mvn -q -DskipTests compile` 返回 0
+  - [ ] 同一自然分钟内合约 A 构建失败时，合约 B 的分钟 Bar 仍写入权威日志并完成 `onBar/onBatch`
+  - [ ] 合约 A 的失败分钟不持久化、不回调、不伪造累计值，且 `isSymbolBarReady(A)` 返回 false
+  - [ ] 合约 A 下一根完整分钟成功持久化后 `isSymbolBarReady(A)` 返回 true
+  - [ ] 合约级异常不会令 `healthSnapshot().pipelineHealthy()` 或全局 `healthy()` 变为 false，快照可查询失败计数、合约和原因
+  - [ ] `MinuteBarStore.persistAll()` 失败仍令存储健康状态失败并阻止全局开仓
+  - [ ] 执行 `mvn -q -Dtest=DispatcherLivePipelineTest test` 和 `mvn -q test` 返回 0
+  - [ ] 执行 `format-check.py --git-diff` 返回 0
+  - [ ] Code Review PASS
+- 子任务:
+  - [ ] 8.1: 定义合约级失败状态、计数、日志和健康快照投影
+  - [ ] 8.2: 将 Tick 序列异常从全局熔断改为合约级拒绝与临时不可用
+  - [ ] 8.3: 将分钟批次构建改为逐候选隔离，分别提交成功候选并清理失败窗口
+  - [ ] 8.4: 成功提交下一完整分钟后恢复合约开仓就绪
+  - [ ] 8.5: 增加混合成功/失败、恢复和系统级持久化失败回归测试
+
 ### 外部实盘上线门禁（不属于本地代码完成条件）
 
 - [ ] 使用独立行情源进行 golden-bar 对账
@@ -275,7 +305,7 @@ Task 7（移除 CTP 回调中的同步 webhook） ← 依赖 Task 2
 | 1.1 | Task 1, 2, 3 | 对应生命周期、Future 和 bar 时序故障 |
 | 1.2 | Task 1, 2, 3, 7 | 对应三条现有调用链和 TD 错误通知路径 |
 | 1.3 | Task 1, 2, 3, 4 | 对应跨日、请求并发和行情回调场景 |
-| 2 | Task 1, 2, 3, 4, 5, 6, 7 | 实现并验证全部修复目标与实盘准入保护 |
+| 2 | Task 1, 2, 3, 4, 5, 6, 7, 8 | 实现并验证全部修复目标与实盘准入保护 |
 | 2.1 | 无 | 非目标仅保留鉴权、offset 等其他审查问题 |
-| 3.1 | Task 1, 2, 3, 4, 5, 6, 7 | 覆盖全部功能性需求及行为测试 |
-| 3.2 | Task 1, 2, 3, 4, 5, 6, 7 | 覆盖 Java 22、线程、并发、恢复和实盘准入约束 |
+| 3.1 | Task 1, 2, 3, 4, 5, 6, 7, 8 | 覆盖全部功能性需求及行为测试 |
+| 3.2 | Task 1, 2, 3, 4, 5, 6, 7, 8 | 覆盖 Java 22、线程、并发、恢复、合约级隔离和实盘准入约束 |
